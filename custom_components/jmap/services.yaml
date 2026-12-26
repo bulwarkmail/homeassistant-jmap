@@ -52,7 +52,7 @@ send_email:
         text:
     attachments:
       name: Attachments
-      description: List of file paths inside your HA config dir or allowlisted directories.
+      description: List of files from the config's www folder, a media folder or allowlist_external_dirs, up to 25 MB each.
       selector:
         object:
     headers:

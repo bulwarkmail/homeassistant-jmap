@@ -1,6 +1,7 @@
 """Notify platform: one entity per JMAP account, plus the legacy notify service."""
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -16,6 +17,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
+from .attachments import check_attachments
 from .const import (
     ATTR_ATTACHMENTS,
     ATTR_BCC,
@@ -80,6 +82,10 @@ class JMAPNotifyEntity(NotifyEntity):
                 "JMAP notify requires at least one recipient (set 'target' or data.to)"
             )
 
+        attachments = await asyncio.to_thread(
+            check_attachments, self._coordinator.hass, data.get(ATTR_ATTACHMENTS)
+        )
+
         entry = self._coordinator.entry
         identities = await self._coordinator.client.list_identities()
         identity_id = (
@@ -114,7 +120,7 @@ class JMAPNotifyEntity(NotifyEntity):
             bcc=data.get(ATTR_BCC),
             reply_to=data.get(ATTR_REPLY_TO),
             from_address=from_addr,
-            attachments=data.get(ATTR_ATTACHMENTS),
+            attachments=attachments,
             headers=data.get(ATTR_HEADERS),
         )
 

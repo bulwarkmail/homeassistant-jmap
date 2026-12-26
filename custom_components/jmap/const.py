@@ -41,6 +41,8 @@ SERVICE_GET_EMAIL: Final = "get_email"
 # which the recorder writes to its database on every change.
 MAX_BODY_CHARS: Final = 65536
 
+MAX_ATTACHMENT_BYTES: Final = 25 * 1024 * 1024
+
 ATTR_TO: Final = "to"
 ATTR_CC: Final = "cc"
 ATTR_BCC: Final = "bcc"

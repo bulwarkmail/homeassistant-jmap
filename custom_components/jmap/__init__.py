@@ -1,9 +1,8 @@
 """The JMAP Mail integration."""
 from __future__ import annotations
 
+import asyncio
 import logging
-import os
-from pathlib import Path
 from typing import Any
 
 import voluptuous as vol
@@ -21,6 +20,7 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.device_registry import DeviceEntry, DeviceEntryType, async_get as async_get_device_registry
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
+from .attachments import check_attachments
 from .const import (
     ATTR_ATTACHMENTS,
     ATTR_BCC,
@@ -226,12 +226,9 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 "email": call.data.get(ATTR_FROM) or ident["email"],
                 "name": from_name or ident.get("name") or "",
             }
-        attachments = call.data.get(ATTR_ATTACHMENTS) or []
-        for p in attachments:
-            if not _attachment_path_is_allowed(hass, p):
-                raise ServiceValidationError(
-                    f"Attachment '{p}' is outside the config dir or allowlist_external_dirs"
-                )
+        attachments = await asyncio.to_thread(
+            check_attachments, hass, call.data.get(ATTR_ATTACHMENTS)
+        )
         result = await coord.client.send_email(
             identity_id=identity_id,
             to=call.data[ATTR_TO],
@@ -404,17 +401,3 @@ def _async_register_services(hass: HomeAssistant) -> None:
         hass.services.async_register(
             DOMAIN, name, handler, schema=schema, supports_response=supports
         )
-
-
-def _attachment_path_is_allowed(hass: HomeAssistant, path: str) -> bool:
-    """Only allow attachments inside the HA config dir or explicitly allowed dirs."""
-    real = Path(os.path.realpath(path))
-    allowed = [Path(os.path.realpath(hass.config.path()))]
-    allowed.extend(Path(os.path.realpath(p)) for p in hass.config.allowlist_external_dirs)
-    for root in allowed:
-        try:
-            real.relative_to(root)
-            return True
-        except ValueError:
-            continue
-    return False

@@ -227,9 +227,13 @@ Three drop-in blueprints ship in [`blueprints/`](./blueprints):
 
 ## Permissions
 
-Attachments are restricted to paths under `config/` or any directory you've
-added to `homeassistant.allowlist_external_dirs`, the same rules HA uses for
-`shell_command` and `notify.smtp`.
+Attachments must be in a folder Home Assistant allows: `config/www`, a media
+folder, or a directory in `homeassistant.allowlist_external_dirs`. Links are
+followed before the check. `secrets.yaml` and `.storage` are never attached,
+and a file may be at most 25 MB. One refused file stops the whole message.
+
+Any signed-in Home Assistant user can call the `jmap.*` services, so they can
+search, send, move and delete mail of the account.
 
 ## Limitations
 
