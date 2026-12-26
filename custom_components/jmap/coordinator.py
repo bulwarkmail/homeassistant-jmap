@@ -190,12 +190,9 @@ class JMAPCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "entry_id": self.entry.entry_id,
                 **email.to_event_payload(),
             }
-            mailbox_names: list[str] = []
-            for mb_id in email.mailbox_ids:
-                mb = mailboxes.get(mb_id)
-                if mb is not None:
-                    mailbox_names.append(mb.name)
-            payload["mailbox_names"] = mailbox_names
+            found = [mailboxes[i] for i in email.mailbox_ids if i in mailboxes]
+            payload["mailbox_names"] = [mb.name for mb in found]
+            payload["mailbox_roles"] = [mb.role for mb in found if mb.role]
             self.hass.bus.async_fire(EVENT_NEW_EMAIL, payload)
 
         for email_id in destroyed_ids:

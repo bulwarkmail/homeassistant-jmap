@@ -50,7 +50,8 @@ condition:
         {% endif %}
       {% endfor %}
       {% set s = trigger.event.data.subject | lower %}
-      {{ match.sender
+      {{ 'junk' not in trigger.event.data.mailbox_roles | default([])
+         and match.sender
          and subject_contains | lower in s }}
 
 action:

@@ -196,6 +196,7 @@ email_id: "M..."
 thread_id: "T..."
 mailbox_ids: ["mb-inbox-id"]
 mailbox_names: ["Inbox"]
+mailbox_roles: ["inbox"]
 from: ["alice@example.com"]
 from_name: "Alice"
 to: ["you@example.com"]
@@ -206,6 +207,9 @@ has_attachment: false
 is_unread: true
 is_flagged: false
 ```
+
+The event fires for new mail in every folder, Junk included. Check
+`mailbox_roles` before an automation acts on a mail.
 
 ### `jmap_email_deleted`
 

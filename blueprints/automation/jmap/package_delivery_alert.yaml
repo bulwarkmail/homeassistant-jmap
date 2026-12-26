@@ -55,8 +55,9 @@ condition:
     value_template: >
       {% set froms = trigger.event.data.from | join(' ') | lower %}
       {% set subj = trigger.event.data.subject | lower %}
-      {{ (senders | select('in', froms) | list | count) > 0
-         or (kws | select('in', subj) | list | count) > 0 }}
+      {{ 'junk' not in trigger.event.data.mailbox_roles | default([])
+         and ((senders | select('in', froms) | list | count) > 0
+              or (kws | select('in', subj) | list | count) > 0) }}
 
 action:
   - service: light.turn_on
