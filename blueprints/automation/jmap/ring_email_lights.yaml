@@ -18,7 +18,7 @@ blueprint:
       selector:
         duration:
     sender_substring:
-      name: Sender contains
+      name: Sender (address or domain)
       default: "ring.com"
       selector:
         text:
@@ -39,9 +39,18 @@ trigger:
 condition:
   - condition: template
     value_template: >
-      {% set f = trigger.event.data.from | join(' ') | lower %}
+      {% set entry = sender_substring | lower | trim %}
+      {% set wanted = entry[1:] if entry.startswith('@') else entry %}
+      {% set match = namespace(sender=false) %}
+      {% for f in trigger.event.data.from | map('lower') %}
+        {% set domain = f.split('@') | last %}
+        {% if f == wanted or ('@' not in wanted and '@' in f
+              and (domain == wanted or domain.endswith('.' ~ wanted))) %}
+          {% set match.sender = true %}
+        {% endif %}
+      {% endfor %}
       {% set s = trigger.event.data.subject | lower %}
-      {{ sender_substring | lower in f
+      {{ match.sender
          and subject_contains | lower in s }}
 
 action:

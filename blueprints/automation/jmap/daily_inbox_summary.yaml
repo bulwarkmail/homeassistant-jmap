@@ -2,6 +2,8 @@ blueprint:
   name: JMAP — Daily inbox summary
   description: >
     Read out (or push) a short summary of unread mail at a chosen time.
+    Anyone can send you mail, so sender names and subjects that are read out
+    are text a stranger chose.
   domain: automation
   input:
     summary_time:
