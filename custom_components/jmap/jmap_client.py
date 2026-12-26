@@ -27,6 +27,7 @@ from .const import (
     JMAP_CORE_CAPABILITY,
     JMAP_MAIL_CAPABILITY,
     JMAP_SUBMISSION_CAPABILITY,
+    MAX_ATTACHMENT_BYTES,
     ROLE_ARCHIVE,
     ROLE_DRAFTS,
     ROLE_SENT,
@@ -41,7 +42,10 @@ PUSH_TIMEOUT = ClientTimeout(total=None, sock_read=None, sock_connect=30)
 
 def _read_file_bytes(path: str) -> bytes:
     with open(path, "rb") as fh:
-        return fh.read()
+        content = fh.read(MAX_ATTACHMENT_BYTES + 1)
+    if len(content) > MAX_ATTACHMENT_BYTES:
+        raise JMAPError(f"Attachment '{path}' is too large")
+    return content
 
 
 class _TextExtractor(HTMLParser):
