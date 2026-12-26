@@ -26,7 +26,8 @@ async def async_get_config_entry_diagnostics(
         "entry": {
             "data": async_redact_data(entry.data, REDACT),
             "options": entry.options,
-            "title": entry.title,
+            # The title is the account's address unless the user renamed it.
+            "title": "**REDACTED**",
         }
     }
     if coordinator is not None:
@@ -41,7 +42,7 @@ async def async_get_config_entry_diagnostics(
         out["mailboxes"] = [
             {
                 "id": mb.id,
-                "name": mb.name,
+                "name": mb.name if mb.role else "**REDACTED**",
                 "role": mb.role,
                 "total": mb.total_emails,
                 "unread": mb.unread_emails,
