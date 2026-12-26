@@ -14,6 +14,7 @@ from homeassistant.exceptions import (
     ConfigEntryNotReady,
     HomeAssistantError,
     ServiceValidationError,
+    Unauthorized,
 )
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
@@ -301,6 +302,12 @@ def _async_register_services(hass: HomeAssistant) -> None:
         return {"emails": [e.to_event_payload() for e in emails]}
 
     async def get_email(call: ServiceCall) -> ServiceResponse:
+        # Automations run without a user. A person, or a script a person
+        # starts, has to be an administrator to read a whole mail.
+        if call.context.user_id is not None:
+            user = await hass.auth.async_get_user(call.context.user_id)
+            if user is None or not user.is_admin:
+                raise Unauthorized(context=call.context)
         coord = coordinator_for(call)
         email_id = call.data[ATTR_EMAIL_ID]
         email = await coord.client.get_email_with_body(email_id, MAX_BODY_CHARS)

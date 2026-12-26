@@ -97,6 +97,9 @@ of the event plus `text`, `html` and `truncated`:
 The body only goes into the service response, so it never lands in the
 recorder database the way state attributes and events do.
 
+Automations can call it. A person has to be an administrator, also when the
+call comes from a script they start.
+
 ```yaml
 automation:
   - alias: "Parcel tracking number from UPS mail"
@@ -232,8 +235,9 @@ folder, or a directory in `homeassistant.allowlist_external_dirs`. Links are
 followed before the check. `secrets.yaml` and `.storage` are never attached,
 and a file may be at most 25 MB. One refused file stops the whole message.
 
-Any signed-in Home Assistant user can call the `jmap.*` services, so they can
-search, send, move and delete mail of the account.
+Apart from `jmap.get_email`, which needs an administrator, any signed-in Home
+Assistant user can call the `jmap.*` services, so they can search, send, move
+and delete mail of the account.
 
 ## Limitations
 
