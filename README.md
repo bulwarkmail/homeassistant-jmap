@@ -98,8 +98,8 @@ of the event plus `text`, `html` and `truncated`:
 The body only goes into the service response, so it never lands in the
 recorder database the way state attributes and events do.
 
-Automations can call it. A person has to be an administrator, also when the
-call comes from a script they start.
+Automations can call it and `jmap.search`. A person has to be an administrator
+for either, also when the call comes from a script they start.
 
 ```yaml
 automation:
@@ -236,9 +236,20 @@ folder, or a directory in `homeassistant.allowlist_external_dirs`. Links are
 followed before the check. `secrets.yaml` and `.storage` are never attached,
 and a file may be at most 25 MB. One refused file stops the whole message.
 
-Apart from `jmap.get_email`, which needs an administrator, any signed-in Home
-Assistant user can call the `jmap.*` services, so they can search, send, move
-and delete mail of the account.
+### Who sees what
+
+Home Assistant has no per-user access to entities, so **every signed-in user**,
+guests and wall tablets included, can see:
+
+- the latest-mail sensors: sender, recipients, subject and the preview of up to
+  256 characters, which often holds a sign-in code or a reset link. The recorder
+  keeps them in its database like any other state;
+- the unread and total counts and the folder names.
+
+They can also call `jmap.send_email`, `mark_read`, `mark_unread`, `flag`,
+`unflag`, `archive`, `move_to_mailbox` and `delete` (which removes a mail for
+good). Only `jmap.search` and `jmap.get_email` need an administrator or an
+automation. Use an account whose mail everyone in your home may see.
 
 ## Limitations
 

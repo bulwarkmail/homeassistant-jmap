@@ -134,7 +134,7 @@
     },
     "search": {
       "name": "Search",
-      "description": "Returns a list of matching emails in the service response.",
+      "description": "Returns a list of matching emails in the service response. Needs an administrator, or an automation.",
       "fields": {
         "account": {"name": "Account", "description": "Title of the JMAP config entry; omit if you only have one."},
         "query": {"name": "Full-text query", "description": "Text to search across the account."},
