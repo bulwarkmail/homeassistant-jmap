@@ -155,7 +155,7 @@ search:
 
 get_email:
   name: Get email
-  description: Returns one email with its body as text and HTML in the service response.
+  description: Returns one email with its body as text and HTML in the service response. Needs an administrator, or an automation.
   fields:
     account: *account_field
     email_id: *email_id_field
