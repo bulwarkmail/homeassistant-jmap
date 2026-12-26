@@ -45,6 +45,7 @@ You'll need:
   will probe `/.well-known/jmap` if you give it a bare hostname. You can also
   paste the full session URL directly (e.g.
   `https://mail.example.com/.well-known/jmap`).
+  Use `https://`: over `http://` your password or token travels unencrypted.
 - **Bearer token** *or* **username + password**. Bearer tokens are preferred
   where supported; for Fastmail use an *app password*.
 

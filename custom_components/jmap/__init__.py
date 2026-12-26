@@ -71,6 +71,12 @@ PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.N
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up JMAP from a config entry."""
+    if entry.data[CONF_SERVER_URL].lower().startswith("http://"):
+        _LOGGER.warning(
+            "The server URL of %s starts with http://, so the password or token "
+            "is sent unencrypted. Use https://",
+            entry.title,
+        )
     http = async_get_clientsession(
         hass, verify_ssl=entry.data.get(CONF_VERIFY_SSL, DEFAULT_VERIFY_SSL)
     )
