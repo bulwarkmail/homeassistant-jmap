@@ -129,7 +129,7 @@ unflag:
 
 search:
   name: Search emails
-  description: Returns a list of matching emails in the service response.
+  description: Returns a list of matching emails in the service response. Needs an administrator, or an automation.
   fields:
     account: *account_field
     query:

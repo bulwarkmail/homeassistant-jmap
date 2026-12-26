@@ -1,4 +1,4 @@
-"""Who may read a whole mail through jmap.get_email."""
+"""Who may search and read mail through the services."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -9,7 +9,7 @@ from homeassistant.exceptions import Unauthorized
 from custom_components import jmap
 
 
-async def _get_email(user_id):
+async def _call(service, user_id):
     handlers = {}
 
     async def read(email_id, max_chars):
@@ -18,7 +18,12 @@ async def _get_email(user_id):
     async def get_user(wanted):
         return SimpleNamespace(is_admin=wanted == "admin")
 
-    coordinator = SimpleNamespace(client=SimpleNamespace(get_email_with_body=read))
+    async def query(**kwargs):
+        return []
+
+    coordinator = SimpleNamespace(
+        client=SimpleNamespace(get_email_with_body=read, query_emails=query)
+    )
     hass = SimpleNamespace(
         data={jmap.DOMAIN: {"entry": coordinator}},
         auth=SimpleNamespace(async_get_user=get_user),
@@ -29,14 +34,16 @@ async def _get_email(user_id):
     )
     jmap._async_register_services(hass)
     call = SimpleNamespace(data={"email_id": "e1"}, context=SimpleNamespace(user_id=user_id))
-    return await handlers[jmap.SERVICE_GET_EMAIL](call)
+    return await handlers[service](call)
 
 
 @pytest.mark.parametrize("user_id", [None, "admin"])
 async def test_automations_and_admins_read(user_id):
-    assert await _get_email(user_id) == {"text": "body"}
+    assert await _call(jmap.SERVICE_GET_EMAIL, user_id) == {"text": "body"}
+    assert await _call(jmap.SERVICE_SEARCH, user_id) == {"emails": []}
 
 
-async def test_other_users_are_refused():
+@pytest.mark.parametrize("service", [jmap.SERVICE_GET_EMAIL, jmap.SERVICE_SEARCH])
+async def test_other_users_are_refused(service):
     with pytest.raises(Unauthorized):
-        await _get_email("guest")
+        await _call(service, "guest")
