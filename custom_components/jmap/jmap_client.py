@@ -348,7 +348,9 @@ class JMAPClient:
             if err.status in (401, 403):
                 raise JMAPAuthError(str(err)) from err
             raise JMAPError(f"Session fetch failed: {err}") from err
-        except ClientError as err:
+        except TimeoutError as err:
+            raise JMAPError("Session fetch timed out") from err
+        except (ClientError, ValueError) as err:
             raise JMAPError(f"Session fetch failed: {err}") from err
 
         primary = (data.get("primaryAccounts") or {}).get(JMAP_MAIL_CAPABILITY)
@@ -412,7 +414,9 @@ class JMAPClient:
                 payload = await resp.json()
         except ClientResponseError as err:
             raise JMAPError(f"API call failed: {err}") from err
-        except ClientError as err:
+        except TimeoutError as err:
+            raise JMAPError("API call timed out") from err
+        except (ClientError, ValueError) as err:
             raise JMAPError(f"API call failed: {err}") from err
 
         responses = payload.get("methodResponses") or []
@@ -780,15 +784,26 @@ class JMAPClient:
         url = sess.upload_url.replace("{accountId}", sess.primary_account_id)
         headers = self._auth_header()
         headers["Content-Type"] = content_type
-        async with self._http.post(
-            url,
-            data=content,
-            headers=headers,
-            timeout=DEFAULT_TIMEOUT,
-            ssl=self._verify_ssl,
-        ) as resp:
-            resp.raise_for_status()
-            return await resp.json()
+        try:
+            async with self._http.post(
+                url,
+                data=content,
+                headers=headers,
+                timeout=DEFAULT_TIMEOUT,
+                ssl=self._verify_ssl,
+            ) as resp:
+                if resp.status in (401, 403):
+                    raise JMAPAuthError(f"Blob upload returned {resp.status}")
+                resp.raise_for_status()
+                return await resp.json()
+        except ClientResponseError as err:
+            if err.status in (401, 403):
+                raise JMAPAuthError(str(err)) from err
+            raise JMAPError(f"Blob upload failed: {err}") from err
+        except TimeoutError as err:
+            raise JMAPError("Blob upload timed out") from err
+        except (ClientError, ValueError) as err:
+            raise JMAPError(f"Blob upload failed: {err}") from err
 
     async def send_email(
         self,
