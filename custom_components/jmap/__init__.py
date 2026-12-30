@@ -18,7 +18,12 @@ from homeassistant.exceptions import (
 )
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.device_registry import DeviceEntry, DeviceEntryType, async_get as async_get_device_registry
+from homeassistant.helpers.device_registry import (
+    DeviceEntry,
+    DeviceEntryType,
+    async_entries_for_config_entry,
+    async_get as async_get_device_registry,
+)
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from .attachments import check_attachments
@@ -34,10 +39,12 @@ from .const import (
     ATTR_LIMIT,
     ATTR_MAILBOX_ID,
     ATTR_MAILBOX_NAME,
+    ATTR_MAILBOX_ROLE,
     ATTR_QUERY,
     ATTR_REPLY_TO,
     ATTR_SUBJECT,
     ATTR_TO,
+    ATTR_UNREAD_ONLY,
     CONF_FROM_NAME,
     CONF_IDENTITY_ID,
     CONF_MONITORED_MAILBOXES,
@@ -61,7 +68,7 @@ from .const import (
     SERVICE_SEND_EMAIL,
     SERVICE_UNFLAG,
 )
-from .coordinator import ConfigEntryAuthFailedShim, JMAPCoordinator
+from .coordinator import JMAPCoordinator
 from .jmap_client import JMAPAuthError, JMAPClient, JMAPError, mailbox_path
 
 _LOGGER = logging.getLogger(__name__)
@@ -93,8 +100,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     try:
         await coordinator.async_setup()
         await coordinator.async_config_entry_first_refresh()
-    except ConfigEntryAuthFailedShim as err:
-        raise ConfigEntryAuthFailed(str(err)) from err
+    except ConfigEntryAuthFailed:
+        raise
     except JMAPAuthError as err:
         raise ConfigEntryAuthFailed(str(err)) from err
     except (JMAPError, UpdateFailed) as err:
@@ -105,6 +112,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await _register_devices(hass, entry, coordinator)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _async_register_services(hass)
+    coordinator.async_start_push()
 
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
@@ -112,25 +120,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    coordinator: JMAPCoordinator | None = hass.data.get(DOMAIN, {}).pop(
-        entry.entry_id, None
-    )
-    if coordinator is not None:
-        await coordinator.async_shutdown()
-    if not hass.data.get(DOMAIN):
-        for service in (
-            SERVICE_SEND_EMAIL,
-            SERVICE_MARK_READ,
-            SERVICE_MARK_UNREAD,
-            SERVICE_ARCHIVE,
-            SERVICE_DELETE,
-            SERVICE_MOVE,
-            SERVICE_FLAG,
-            SERVICE_UNFLAG,
-            SERVICE_SEARCH,
-            SERVICE_GET_EMAIL,
-        ):
-            hass.services.async_remove(DOMAIN, service)
+    if unload_ok:
+        coordinator: JMAPCoordinator | None = hass.data.get(DOMAIN, {}).pop(
+            entry.entry_id, None
+        )
+        if coordinator is not None:
+            await coordinator.async_shutdown()
+        if not hass.data.get(DOMAIN):
+            for service in (
+                SERVICE_SEND_EMAIL,
+                SERVICE_MARK_READ,
+                SERVICE_MARK_UNREAD,
+                SERVICE_ARCHIVE,
+                SERVICE_DELETE,
+                SERVICE_MOVE,
+                SERVICE_FLAG,
+                SERVICE_UNFLAG,
+                SERVICE_SEARCH,
+                SERVICE_GET_EMAIL,
+            ):
+                hass.services.async_remove(DOMAIN, service)
     return unload_ok
 
 
@@ -173,9 +182,7 @@ async def _register_devices(
 
     # Remove devices left over from a previous setup that registered every mailbox.
     account_identifier = (DOMAIN, entry.entry_id)
-    for device in list(registry.devices.values()):
-        if entry.entry_id not in device.config_entries:
-            continue
+    for device in async_entries_for_config_entry(registry, entry.entry_id):
         if account_identifier in device.identifiers:
             continue
         keep = False
@@ -194,7 +201,7 @@ def _resolve_coordinator(hass: HomeAssistant, account: str | None) -> JMAPCoordi
     entries: dict[str, JMAPCoordinator] = hass.data.get(DOMAIN, {})
     if not entries:
         raise ServiceValidationError("No JMAP accounts configured")
-    if account is None:
+    if not account:
         if len(entries) == 1:
             return next(iter(entries.values()))
         raise ServiceValidationError(
@@ -309,13 +316,24 @@ def _async_register_services(hass: HomeAssistant) -> None:
     async def search(call: ServiceCall) -> ServiceResponse:
         await require_reader(call)
         coord = coordinator_for(call)
-        emails = await coord.client.query_emails(
+        mailbox_id = call.data.get(ATTR_MAILBOX_ID)
+        if not mailbox_id and call.data.get(ATTR_MAILBOX_ROLE):
+            role = call.data[ATTR_MAILBOX_ROLE]
+            mb = await coord.client.find_mailbox_by_role(role)
+            if mb is None:
+                raise ServiceValidationError(f"No mailbox with role '{role}'")
+            mailbox_id = mb.id
+        emails, total = await coord.client.query_emails_with_total(
             text=call.data.get(ATTR_QUERY),
             from_address=call.data.get(ATTR_FROM),
-            mailbox_id=call.data.get(ATTR_MAILBOX_ID),
+            mailbox_id=mailbox_id,
+            unread_only=bool(call.data.get(ATTR_UNREAD_ONLY, False)),
             limit=int(call.data.get(ATTR_LIMIT, 20)),
         )
-        return {"emails": [e.to_event_payload() for e in emails]}
+        return {
+            "emails": [e.to_event_payload() for e in emails],
+            "total": total,
+        }
 
     async def get_email(call: ServiceCall) -> ServiceResponse:
         await require_reader(call)
@@ -398,6 +416,8 @@ def _async_register_services(hass: HomeAssistant) -> None:
                     vol.Optional(ATTR_QUERY): cv.string,
                     vol.Optional(ATTR_FROM): cv.string,
                     vol.Optional(ATTR_MAILBOX_ID): cv.string,
+                    vol.Optional(ATTR_MAILBOX_ROLE): cv.string,
+                    vol.Optional(ATTR_UNREAD_ONLY, default=False): cv.boolean,
                     vol.Optional(ATTR_LIMIT, default=20): vol.All(
                         vol.Coerce(int), vol.Range(min=1, max=200)
                     ),
@@ -413,9 +433,22 @@ def _async_register_services(hass: HomeAssistant) -> None:
         ),
     }
 
+    def _wrap_jmap_errors(handler):
+        async def _wrapped(call: ServiceCall) -> Any:
+            try:
+                return await handler(call)
+            except JMAPError as err:
+                raise HomeAssistantError(str(err)) from err
+
+        return _wrapped
+
     for name, (schema, handler, supports) in schemas.items():
         if hass.services.has_service(DOMAIN, name):
             continue
         hass.services.async_register(
-            DOMAIN, name, handler, schema=schema, supports_response=supports
+            DOMAIN,
+            name,
+            _wrap_jmap_errors(handler),
+            schema=schema,
+            supports_response=supports,
         )

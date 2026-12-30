@@ -144,6 +144,18 @@ search:
       name: Mailbox ID (filter)
       selector:
         text:
+    mailbox_role:
+      name: Mailbox role (filter)
+      description: Restrict to the mailbox with this JMAP role (for example inbox, archive, sent).
+      example: "inbox"
+      selector:
+        text:
+    unread_only:
+      name: Unread only
+      description: Only return messages without the $seen keyword.
+      default: false
+      selector:
+        boolean:
     limit:
       name: Limit
       default: 20

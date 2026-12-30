@@ -6,6 +6,11 @@ blueprint:
     are text a stranger chose.
   domain: automation
   input:
+    account:
+      name: Account (optional, required if you have multiple JMAP accounts)
+      default: ""
+      selector:
+        text:
     summary_time:
       name: Time of day
       default: "08:00:00"
@@ -37,6 +42,7 @@ blueprint:
         number: { min: 1, max: 20, mode: slider }
 
 variables:
+  account: !input account
   delivery: !input delivery
   notify_service: !input notify_service
   media_player: !input media_player
@@ -49,14 +55,16 @@ trigger:
 action:
   - service: jmap.search
     data:
-      query: "is:unread"
+      account: "{{ account }}"
+      mailbox_role: inbox
+      unread_only: true
       limit: "{{ max_emails }}"
     response_variable: result
   - variables:
-      count: "{{ result.emails | count }}"
+      count: "{{ result.total }}"
       preview: >-
         {% for e in result.emails -%}
-          {{ e.from_name or e.from[0] }}: {{ e.subject }}.
+          {{ e.from_name or (e.from[0] if e.from else 'Unknown') }}: {{ e.subject }}.
         {% endfor %}
   - choose:
       - conditions:

@@ -1,11 +1,22 @@
 """Unit tests for the JMAP client against an in-process fake server."""
 from __future__ import annotations
 
-import pytest
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
+import pytest
+from aiohttp import ClientTimeout, web
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.exceptions import ConfigEntryNotReady
+
+from custom_components.jmap import async_setup_entry
+from custom_components.jmap.const import CONF_SERVER_URL, CONF_TOKEN
 from custom_components.jmap.jmap_client import (
     JMAPAuthError,
     JMAPClient,
+    JMAPError,
+    JMAPMethodError,
 )
 
 
@@ -216,4 +227,190 @@ async def test_get_email_with_body_cuts_long_bodies(fake_jmap_server, http_sessi
 async def test_get_email_with_body_unknown_id(fake_jmap_server, http_session):
     client = await _client(fake_jmap_server, http_session)
     assert await client.get_email_with_body("nope", 65536) is None
+
+
+@pytest.mark.asyncio
+async def test_refused_email_set_actions_raise_method_error(fake_jmap_server, http_session):
+    client = await _client(fake_jmap_server, http_session)
+
+    with pytest.raises(JMAPMethodError, match="notFound"):
+        await client.mark_read("missing", True)
+
+    with pytest.raises(JMAPMethodError, match="invalidProperties"):
+        await client.move("e1", "no-such-mailbox")
+
+    with pytest.raises(JMAPMethodError, match="notFound"):
+        await client.delete("missing")
+
+    fake_jmap_server.state["fail_email_create"] = {
+        "type": "invalidProperties",
+        "description": "Draft rejected",
+    }
+    with pytest.raises(JMAPMethodError, match="Draft rejected"):
+        await client.send_email(
+            identity_id="id1",
+            to=["alice@example.com"],
+            subject="Test",
+            text="Body",
+        )
+
+
+@pytest.mark.asyncio
+async def test_event_source_backs_off_when_server_closes_stream_without_events(
+    aiohttp_server, http_session
+):
+    hits = 0
+
+    async def session_handler(request: web.Request) -> web.Response:
+        base = str(request.url.with_path(""))
+        return web.json_response(
+            {
+                "username": "you@example.org",
+                "apiUrl": f"{base}/jmap",
+                "downloadUrl": f"{base}/dl/{{blobId}}",
+                "uploadUrl": f"{base}/upload/{{accountId}}",
+                "eventSourceUrl": f"{base}/sse",
+                "primaryAccounts": {"urn:ietf:params:jmap:mail": "acct1"},
+                "capabilities": {},
+            }
+        )
+
+    async def sse_handler(request: web.Request) -> web.Response:
+        nonlocal hits
+        hits += 1
+        if hits <= 2:
+            return web.Response(status=200, content_type="text/event-stream", text="")
+        return web.Response(
+            status=200,
+            content_type="text/event-stream",
+            text='event: state\ndata: {"changed":{"acct1":{"Email":"s1"}}}\n\n',
+        )
+
+    app = web.Application()
+    app.router.add_get("/.well-known/jmap", session_handler)
+    app.router.add_get("/sse", sse_handler)
+    server = await aiohttp_server(app)
+
+    client = JMAPClient(
+        http_session,
+        server_url=str(server.make_url("")),
+        token="tok",
+    )
+    await client.connect()
+
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    with patch("custom_components.jmap.jmap_client.asyncio.sleep", side_effect=fake_sleep):
+        stream = client.event_source()
+        first = await anext(stream)
+        await stream.aclose()
+
+    assert first["changed"]["acct1"]["Email"] == "s1"
+    assert sleeps == [1.0, 2.0]
+
+
+@pytest.mark.asyncio
+async def test_timeouts_in_connect_invoke_and_upload_translate_to_jmap_error(
+    aiohttp_server, http_session
+):
+    stall_mode = {"session": True, "jmap": False, "upload": False}
+
+    async def session_handler(request: web.Request) -> web.Response:
+        if stall_mode["session"]:
+            await asyncio.sleep(5)
+        base = str(request.url.with_path(""))
+        return web.json_response(
+            {
+                "username": "you@example.org",
+                "apiUrl": f"{base}/jmap",
+                "downloadUrl": f"{base}/dl/{{blobId}}",
+                "uploadUrl": f"{base}/upload/{{accountId}}",
+                "eventSourceUrl": f"{base}/sse",
+                "primaryAccounts": {"urn:ietf:params:jmap:mail": "acct1"},
+                "capabilities": {},
+            }
+        )
+
+    async def jmap_handler(request: web.Request) -> web.Response:
+        if stall_mode["jmap"]:
+            await asyncio.sleep(5)
+        return web.json_response({"methodResponses": []})
+
+    async def upload_handler(request: web.Request) -> web.Response:
+        if stall_mode["upload"]:
+            await asyncio.sleep(5)
+        return web.json_response({"blobId": "b1", "type": "text/plain", "size": 2})
+
+    app = web.Application()
+    app.router.add_get("/.well-known/jmap", session_handler)
+    app.router.add_post("/jmap", jmap_handler)
+    app.router.add_post("/upload/{accountId}", upload_handler)
+    server = await aiohttp_server(app)
+
+    fast_timeout = ClientTimeout(total=0.05)
+    with patch("custom_components.jmap.jmap_client.DEFAULT_TIMEOUT", fast_timeout):
+        hass = SimpleNamespace(
+            loop=asyncio.get_running_loop(),
+            bus=SimpleNamespace(async_fire=MagicMock(), async_listen_once=MagicMock()),
+            data={},
+            is_stopping=False,
+        )
+        entry = SimpleNamespace(
+            entry_id="entry-timeout",
+            title="you@example.org",
+            state=ConfigEntryState.SETUP_IN_PROGRESS,
+            data={CONF_SERVER_URL: str(server.make_url("")), CONF_TOKEN: "tok"},
+            options={},
+            async_on_unload=MagicMock(),
+        )
+        with patch(
+            "custom_components.jmap.async_get_clientsession",
+            return_value=http_session,
+        ):
+            with pytest.raises(ConfigEntryNotReady):
+                await async_setup_entry(hass, entry)
+
+        stall_mode["session"] = False
+        stall_mode["jmap"] = True
+        stall_mode["upload"] = True
+        client = JMAPClient(
+            http_session,
+            server_url=str(server.make_url("")),
+            token="tok",
+        )
+        await client.connect()
+        with pytest.raises(JMAPError, match="timed out"):
+            await client.invoke([["Mailbox/get", {"accountId": "acct1"}, "c1"]])
+        with pytest.raises(JMAPError, match="timed out"):
+            await client.upload_blob(b"hi", "text/plain")
+
+
+@pytest.mark.asyncio
+async def test_send_email_maps_custom_headers_to_rfc8621_properties(
+    fake_jmap_server, http_session
+):
+    client = await _client(fake_jmap_server, http_session)
+    await client.send_email(
+        identity_id="id1",
+        to=["alice@example.org"],
+        subject="Re: Alert",
+        text="Acknowledged",
+        headers={
+            "In-Reply-To": "<orig@example.org>",
+            "References": "<root@example.org> <orig@example.org>",
+            "X-Automation": "doorbell",
+            "MIME-Version": "1.0",
+            "Content-Language": "de",
+        },
+    )
+    created_email = fake_jmap_server.state["emails"]["e2"]
+    assert "headers" not in created_email
+    assert created_email["inReplyTo"] == ["orig@example.org"]
+    assert created_email["references"] == ["root@example.org", "orig@example.org"]
+    assert created_email["header:X-Automation"] == "doorbell"
+    assert "header:MIME-Version" not in created_email
+    assert "header:Content-Language" not in created_email
 

@@ -348,7 +348,9 @@ class JMAPClient:
             if err.status in (401, 403):
                 raise JMAPAuthError(str(err)) from err
             raise JMAPError(f"Session fetch failed: {err}") from err
-        except ClientError as err:
+        except TimeoutError as err:
+            raise JMAPError("Session fetch timed out") from err
+        except (ClientError, ValueError) as err:
             raise JMAPError(f"Session fetch failed: {err}") from err
 
         primary = (data.get("primaryAccounts") or {}).get(JMAP_MAIL_CAPABILITY)
@@ -412,7 +414,9 @@ class JMAPClient:
                 payload = await resp.json()
         except ClientResponseError as err:
             raise JMAPError(f"API call failed: {err}") from err
-        except ClientError as err:
+        except TimeoutError as err:
+            raise JMAPError("API call timed out") from err
+        except (ClientError, ValueError) as err:
             raise JMAPError(f"API call failed: {err}") from err
 
         responses = payload.get("methodResponses") or []
@@ -482,6 +486,29 @@ class JMAPClient:
         properties: list[str] | None = None,
     ) -> list[Email]:
         """Query emails and return hydrated Email objects."""
+        emails, _ = await self.query_emails_with_total(
+            mailbox_id=mailbox_id,
+            unread_only=unread_only,
+            text=text,
+            from_address=from_address,
+            limit=limit,
+            properties=properties,
+            calculate_total=False,
+        )
+        return emails
+
+    async def query_emails_with_total(
+        self,
+        *,
+        mailbox_id: str | None = None,
+        unread_only: bool = False,
+        text: str | None = None,
+        from_address: str | None = None,
+        limit: int = 20,
+        properties: list[str] | None = None,
+        calculate_total: bool = True,
+    ) -> tuple[list[Email], int]:
+        """Query emails and return (hydrated Email objects, total matching count)."""
         filter_: dict[str, Any] = {}
         if mailbox_id:
             filter_["inMailbox"] = mailbox_id
@@ -497,6 +524,8 @@ class JMAPClient:
             "sort": [{"property": "receivedAt", "isAscending": False}],
             "limit": limit,
         }
+        if calculate_total:
+            query_args["calculateTotal"] = True
         if filter_:
             query_args["filter"] = filter_
 
@@ -520,8 +549,12 @@ class JMAPClient:
                 ],
             ]
         )
+        query_response = next(r for r in responses if r[2] == qid)
         get_response = next(r for r in responses if r[2] == gid)
-        return [Email.from_dict(e) for e in get_response[1].get("list") or []]
+        emails = [Email.from_dict(e) for e in get_response[1].get("list") or []]
+        raw_total = (query_response[1] or {}).get("total")
+        total = int(raw_total) if isinstance(raw_total, int) else len(emails)
+        return emails, total
 
     async def get_emails(
         self, ids: list[str], properties: list[str] | None = None
@@ -653,10 +686,53 @@ class JMAPClient:
         )
         return responses[0][1].get("state", "")
 
+    @staticmethod
+    def _find_response(
+        responses: list[list[Any]], method: str
+    ) -> dict[str, Any]:
+        resp = next((r for r in responses if r and r[0] == method), None)
+        if resp is None or not isinstance(resp[1], dict):
+            raise JMAPError(f"No {method} response")
+        return resp[1]
+
+    @classmethod
+    def _check_email_set_updated(
+        cls, responses: list[list[Any]], email_id: str
+    ) -> None:
+        result = cls._find_response(responses, "Email/set")
+        not_updated = result.get("notUpdated") or {}
+        if email_id in not_updated:
+            err = not_updated[email_id] or {}
+            raise JMAPMethodError(
+                method="Email/set",
+                error_type=err.get("type", "unknown"),
+                description=err.get("description"),
+            )
+        updated = result.get("updated") or {}
+        if email_id not in updated:
+            raise JMAPError(f"Email/set did not update email '{email_id}'")
+
+    @classmethod
+    def _check_email_set_destroyed(
+        cls, responses: list[list[Any]], email_id: str
+    ) -> None:
+        result = cls._find_response(responses, "Email/set")
+        not_destroyed = result.get("notDestroyed") or {}
+        if email_id in not_destroyed:
+            err = not_destroyed[email_id] or {}
+            raise JMAPMethodError(
+                method="Email/set",
+                error_type=err.get("type", "unknown"),
+                description=err.get("description"),
+            )
+        destroyed = result.get("destroyed") or []
+        if email_id not in destroyed:
+            raise JMAPError(f"Email/set did not destroy email '{email_id}'")
+
     async def set_keyword(
         self, email_id: str, keyword: str, value: bool
     ) -> None:
-        await self.invoke(
+        responses = await self.invoke(
             [
                 [
                     "Email/set",
@@ -668,6 +744,7 @@ class JMAPClient:
                 ]
             ]
         )
+        self._check_email_set_updated(responses, email_id)
 
     async def mark_read(self, email_id: str, read: bool = True) -> None:
         await self.set_keyword(email_id, "$seen", read)
@@ -677,7 +754,7 @@ class JMAPClient:
 
     async def move(self, email_id: str, target_mailbox_id: str) -> None:
         """Replace mailboxIds with a single target mailbox."""
-        await self.invoke(
+        responses = await self.invoke(
             [
                 [
                     "Email/set",
@@ -691,6 +768,7 @@ class JMAPClient:
                 ]
             ]
         )
+        self._check_email_set_updated(responses, email_id)
 
     async def archive(self, email_id: str) -> None:
         archive_mb = await self.find_mailbox_by_role(ROLE_ARCHIVE)
@@ -699,7 +777,7 @@ class JMAPClient:
         await self.move(email_id, archive_mb.id)
 
     async def delete(self, email_id: str) -> None:
-        await self.invoke(
+        responses = await self.invoke(
             [
                 [
                     "Email/set",
@@ -711,6 +789,7 @@ class JMAPClient:
                 ]
             ]
         )
+        self._check_email_set_destroyed(responses, email_id)
 
     async def list_identities(self) -> list[dict[str, Any]]:
         if self._identity_cache is not None:
@@ -734,15 +813,26 @@ class JMAPClient:
         url = sess.upload_url.replace("{accountId}", sess.primary_account_id)
         headers = self._auth_header()
         headers["Content-Type"] = content_type
-        async with self._http.post(
-            url,
-            data=content,
-            headers=headers,
-            timeout=DEFAULT_TIMEOUT,
-            ssl=self._verify_ssl,
-        ) as resp:
-            resp.raise_for_status()
-            return await resp.json()
+        try:
+            async with self._http.post(
+                url,
+                data=content,
+                headers=headers,
+                timeout=DEFAULT_TIMEOUT,
+                ssl=self._verify_ssl,
+            ) as resp:
+                if resp.status in (401, 403):
+                    raise JMAPAuthError(f"Blob upload returned {resp.status}")
+                resp.raise_for_status()
+                return await resp.json()
+        except ClientResponseError as err:
+            if err.status in (401, 403):
+                raise JMAPAuthError(str(err)) from err
+            raise JMAPError(f"Blob upload failed: {err}") from err
+        except TimeoutError as err:
+            raise JMAPError("Blob upload timed out") from err
+        except (ClientError, ValueError) as err:
+            raise JMAPError(f"Blob upload failed: {err}") from err
 
     async def send_email(
         self,
@@ -824,9 +914,7 @@ class JMAPClient:
         if attachments_data:
             draft["attachments"] = attachments_data
         if headers:
-            draft["headers"] = [
-                {"name": k, "value": v} for k, v in headers.items()
-            ]
+            self._apply_custom_headers(draft, headers)
 
         create_id = "draft"
         submit_id = "submission"
@@ -861,14 +949,24 @@ class JMAPClient:
             self._next_id(),
         ]
         responses = await self.invoke([set_call, submit_call])
+        email_set_resp = next((r for r in responses if r and r[0] == "Email/set"), None)
+        if email_set_resp is not None:
+            not_created_email = (email_set_resp[1] or {}).get("notCreated") or {}
+            if not_created_email:
+                err = next(iter(not_created_email.values())) or {}
+                raise JMAPMethodError(
+                    method="Email/set",
+                    error_type=err.get("type", "unknown"),
+                    description=err.get("description"),
+                )
         submission_resp = next(
-            (r for r in responses if r[0] == "EmailSubmission/set"), None
+            (r for r in responses if r and r[0] == "EmailSubmission/set"), None
         )
         if submission_resp is None:
             raise JMAPError("No EmailSubmission/set response")
         not_created = (submission_resp[1] or {}).get("notCreated") or {}
         if not_created:
-            err = next(iter(not_created.values()))
+            err = next(iter(not_created.values())) or {}
             raise JMAPMethodError(
                 method="EmailSubmission/set",
                 error_type=err.get("type", "unknown"),
@@ -892,6 +990,49 @@ class JMAPClient:
             )
         sep = "&" if "?" in template else "?"
         return f"{template}{sep}types=*&closeafter=no&ping=30"
+
+    @staticmethod
+    def _parse_message_ids(value: str) -> list[str]:
+        bracketed = re.findall(r"<([^<>\s]+)>", value)
+        if bracketed:
+            return [m.strip() for m in bracketed if m.strip()]
+        return [part.strip("<>") for part in re.split(r"[\s,]+", value.strip()) if part.strip("<>")]
+
+    @classmethod
+    def _apply_custom_headers(
+        cls, draft: dict[str, Any], headers: Mapping[str, str]
+    ) -> None:
+        reserved = {
+            "from",
+            "to",
+            "cc",
+            "bcc",
+            "reply-to",
+            "subject",
+            "mime-version",
+            "date",
+        }
+        for raw_name, raw_val in headers.items():
+            name = raw_name.strip()
+            lower = name.lower()
+            value = str(raw_val).replace("\r", "").replace("\n", "").strip()
+            if lower == "in-reply-to":
+                ids = cls._parse_message_ids(value)
+                if ids:
+                    draft["inReplyTo"] = ids
+            elif lower == "references":
+                ids = cls._parse_message_ids(value)
+                if ids:
+                    draft["references"] = ids
+            elif lower == "message-id":
+                ids = cls._parse_message_ids(value)
+                if ids:
+                    draft["messageId"] = ids
+            # Content-* belongs to a body part, the server refuses it on the mail itself.
+            elif lower in reserved or lower.startswith("content-"):
+                continue
+            elif re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", name):
+                draft[f"header:{name}"] = value
 
     @staticmethod
     def _normalize_address(addr: str | Mapping[str, str]) -> dict[str, str]:
@@ -929,14 +1070,16 @@ class JMAPClient:
                             content_type,
                         )
                     _LOGGER.info("JMAP push channel connected: %s", url)
-                    backoff = 1.0
                     event_count = 0
+                    saw_frame = False
                     event_type: str | None = None
                     data_buf: list[str] = []
                     async for raw in resp.content:
                         line = raw.decode("utf-8", errors="replace").rstrip("\n").rstrip("\r")
                         if not line:
                             if data_buf:
+                                saw_frame = True
+                                backoff = 1.0
                                 payload = "\n".join(data_buf)
                                 data_buf = []
                                 # Accept any event type that's plausibly a state change:
@@ -966,9 +1109,15 @@ class JMAPClient:
                         elif line.startswith("data:"):
                             data_buf.append(line[5:].lstrip())
                     _LOGGER.info(
-                        "JMAP push stream closed by server after %d event(s); reconnecting",
+                        "JMAP push stream closed by server after %d event(s); reconnecting in %.1fs",
                         event_count,
+                        1.0 if saw_frame else backoff,
                     )
+                    if saw_frame:
+                        await asyncio.sleep(1.0)
+                    else:
+                        await asyncio.sleep(backoff)
+                        backoff = min(backoff * 2, 60)
             except (ClientError, asyncio.TimeoutError) as err:
                 _LOGGER.warning(
                     "JMAP event source disconnected (%s); reconnecting in %.1fs",

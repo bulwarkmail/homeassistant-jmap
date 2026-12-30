@@ -66,6 +66,10 @@ class MailboxHasUnreadBinary(_Base):
         return (self.coordinator.data or {}).get("mailboxes", {}).get(self._mailbox_id)
 
     @property
+    def available(self) -> bool:
+        return super().available and self._mailbox is not None
+
+    @property
     def device_info(self) -> dict[str, Any]:
         return {"identifiers": {(DOMAIN, f"{self._entry_id}:{self._mailbox_id}")}}
 

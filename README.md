@@ -164,15 +164,15 @@ automation:
     trigger: { platform: time, at: "08:00:00" }
     action:
       - service: jmap.search
-        data: { query: "is:unread", limit: 10 }
+        data: { mailbox_role: inbox, unread_only: true, limit: 10 }
         response_variable: result
       - service: tts.cloud_say
         data:
           entity_id: media_player.kitchen
           message: >-
-            You have {{ result.emails | count }} unread emails.
-            Most recent from {{ result.emails[0].from_name or result.emails[0].from[0] }}:
-            {{ result.emails[0].subject }}.
+            You have {{ result.total }} unread emails.
+            {% if result.emails %}Most recent from {{ result.emails[0].from_name or result.emails[0].from[0] }}:
+            {{ result.emails[0].subject }}.{% endif %}
 ```
 
 ### Mark mail as read from a dashboard
