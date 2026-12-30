@@ -226,3 +226,28 @@ async def test_reauth_with_new_password_clears_expired_token(
     updated_data = flow.hass.config_entries.async_update_entry.call_args.kwargs["data"]
     assert updated_data[CONF_TOKEN] is None
     assert updated_data[CONF_PASSWORD] == "secret"
+
+
+def test_translation_placeholders_match_strings():
+    import json
+    import re
+    from pathlib import Path
+
+    base = Path(__file__).resolve().parent.parent / "custom_components" / "jmap"
+    strings = json.loads((base / "strings.json").read_text(encoding="utf-8"))
+    en = json.loads((base / "translations" / "en.json").read_text(encoding="utf-8"))
+
+    placeholder_re = re.compile(r"\{([a-zA-Z0-9_]+)\}")
+
+    def walk(s_node, t_node, path=""):
+        assert type(s_node) is type(t_node), f"type mismatch at {path}"
+        if isinstance(s_node, dict):
+            assert set(s_node.keys()) == set(t_node.keys()), f"key mismatch at {path}"
+            for k in s_node:
+                walk(s_node[k], t_node[k], f"{path}.{k}" if path else k)
+        elif isinstance(s_node, str):
+            assert set(placeholder_re.findall(s_node)) == set(
+                placeholder_re.findall(t_node)
+            ), f"placeholder mismatch at {path}: {s_node!r} vs {t_node!r}"
+
+    walk(strings, en)

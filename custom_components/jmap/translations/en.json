@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Connect to JMAP server",
-        "description": "Enter your server URL and either a bearer token (preferred) or username + password.",
+        "description": "Enter your server URL and either a bearer token (preferred) or username + password. Tested with: {supported}.",
         "data": {
           "server_url": "Server URL",
           "token": "Bearer token",
