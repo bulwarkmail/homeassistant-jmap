@@ -8,6 +8,7 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult, OptionsFlow
 from homeassistant.core import callback
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
@@ -160,34 +161,62 @@ class JMAPOptionsFlow(OptionsFlow):
         self._entry = entry
         self._mailboxes: list[tuple[str, str]] = []
         self._identities: list[tuple[str, str]] = []
+        self._mailboxes_shown = False
+        self._identities_shown = False
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            merged = dict(user_input)
+            if not self._identities_shown and CONF_IDENTITY_ID in self._entry.options:
+                merged[CONF_IDENTITY_ID] = self._entry.options[CONF_IDENTITY_ID]
+            if (
+                not self._mailboxes_shown
+                and CONF_MONITORED_MAILBOXES in self._entry.options
+            ):
+                merged[CONF_MONITORED_MAILBOXES] = self._entry.options[
+                    CONF_MONITORED_MAILBOXES
+                ]
+            return self.async_create_entry(title="", data=merged)
 
         # Best-effort: enumerate mailboxes + identities for nicer selectors.
+        self._mailboxes = []
+        self._identities = []
+        self._mailboxes_shown = False
+        self._identities_shown = False
+        verify_ssl = self._entry.data.get(CONF_VERIFY_SSL, DEFAULT_VERIFY_SSL)
         try:
-            http = async_get_clientsession(self.hass)
+            http = async_get_clientsession(self.hass, verify_ssl=verify_ssl)
             client = JMAPClient(
                 http,
                 server_url=self._entry.data[CONF_SERVER_URL],
                 token=self._entry.data.get(CONF_TOKEN),
                 username=self._entry.data.get(CONF_USERNAME),
                 password=self._entry.data.get(CONF_PASSWORD),
-                verify_ssl=self._entry.data.get(CONF_VERIFY_SSL, DEFAULT_VERIFY_SSL),
+                verify_ssl=verify_ssl,
             )
             await client.connect()
-            mailboxes = await client.list_mailboxes()
-            self._mailboxes = sorted(
-                [(mb.id, mb.name) for mb in mailboxes.values()], key=lambda x: x[1]
-            )
-            identities = await client.list_identities()
-            self._identities = [(i["id"], f"{i.get('name','')} <{i['email']}>") for i in identities]
-        except JMAPError:
-            self._mailboxes = []
-            self._identities = []
+        except (JMAPError, TimeoutError):
+            client = None
+
+        if client is not None:
+            try:
+                mailboxes = await client.list_mailboxes()
+                self._mailboxes = sorted(
+                    [(mb.id, mb.name) for mb in mailboxes.values()],
+                    key=lambda x: x[1],
+                )
+            except (JMAPError, TimeoutError):
+                self._mailboxes = []
+            try:
+                identities = await client.list_identities()
+                self._identities = [
+                    (i["id"], f"{i.get('name', '')} <{i['email']}>")
+                    for i in identities
+                ]
+            except (JMAPError, TimeoutError):
+                self._identities = []
 
         opts = {**self._entry.options}
         schema_dict: dict[Any, Any] = {
@@ -203,22 +232,31 @@ class JMAPOptionsFlow(OptionsFlow):
             ): str,
         }
         if self._identities:
+            self._identities_shown = True
+            identity_map = {i[0]: i[1] for i in self._identities}
+            default_identity = opts.get(CONF_IDENTITY_ID)
+            if default_identity not in identity_map:
+                default_identity = self._identities[0][0]
             schema_dict[
                 vol.Optional(
                     CONF_IDENTITY_ID,
-                    default=opts.get(CONF_IDENTITY_ID) or self._identities[0][0],
+                    default=default_identity,
                 )
-            ] = vol.In({i[0]: i[1] for i in self._identities})
+            ] = vol.In(identity_map)
         if self._mailboxes:
+            self._mailboxes_shown = True
+            mailbox_map = {m[0]: m[1] for m in self._mailboxes}
+            default_mailboxes = [
+                mb_id
+                for mb_id in cv_ensure_list(opts.get(CONF_MONITORED_MAILBOXES, []))
+                if mb_id in mailbox_map
+            ]
             schema_dict[
                 vol.Optional(
                     CONF_MONITORED_MAILBOXES,
-                    default=opts.get(CONF_MONITORED_MAILBOXES, []),
+                    default=default_mailboxes,
                 )
-            ] = vol.All(
-                cv_ensure_list,
-                [vol.In({m[0]: m[1] for m in self._mailboxes})],
-            )
+            ] = cv.multi_select(mailbox_map)
         return self.async_show_form(step_id="init", data_schema=vol.Schema(schema_dict))
 
 
