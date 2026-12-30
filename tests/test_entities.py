@@ -7,7 +7,8 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from homeassistant.exceptions import HomeAssistantError
 
-from custom_components.jmap.jmap_client import JMAPError
+from custom_components.jmap.binary_sensor import MailboxHasUnreadBinary
+from custom_components.jmap.jmap_client import JMAPError, Mailbox
 from custom_components.jmap.notify import JMAPNotifyEntity
 
 
@@ -42,3 +43,21 @@ async def test_notify_entity_send_message_defaults_to_account_identity_and_wraps
     client.send_email.side_effect = JMAPError("submission rejected")
     with pytest.raises(HomeAssistantError, match="submission rejected"):
         await entity.async_send_message(message="Retry", title="Leak alert")
+
+
+def test_mailbox_has_unread_binary_becomes_unavailable_when_mailbox_disappears():
+    coord = SimpleNamespace(
+        entry=SimpleNamespace(entry_id="e1", title="home@example.org"),
+        last_update_success=True,
+        data={
+            "mailboxes": {
+                "mb-receipts": Mailbox("mb-receipts", "Receipts", None, None, 1, 1, 1, 1)
+            }
+        },
+    )
+    sensor = MailboxHasUnreadBinary(coord, "mb-receipts")
+    assert sensor.available is True
+    assert sensor.is_on is True
+
+    coord.data = {"mailboxes": {}}
+    assert sensor.available is False
