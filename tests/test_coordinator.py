@@ -3,16 +3,20 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
+from custom_components.jmap import async_setup_entry, async_unload_entry
 from custom_components.jmap.const import (
     CONF_POLL_INTERVAL,
+    CONF_SERVER_URL,
+    CONF_TOKEN,
     CONF_USE_PUSH,
+    DOMAIN,
     EVENT_EMAIL_DELETED,
     EVENT_NEW_EMAIL,
 )
@@ -227,3 +231,89 @@ async def test_auth_failure_during_refresh_triggers_reauth_and_first_refresh_rai
 
     with pytest.raises(ConfigEntryAuthFailed):
         await coord.async_config_entry_first_refresh()
+
+
+@pytest.mark.asyncio
+async def test_failed_first_refresh_does_not_leak_push_task():
+    hass, entry, _, _ = _make_hass_and_entry(use_push=True)
+    hass.data = {}
+    entry.data = {
+        CONF_SERVER_URL: "https://mail.example.org",
+        CONF_TOKEN: "tok",
+        CONF_POLL_INTERVAL: 60,
+        CONF_USE_PUSH: True,
+    }
+
+    push_started = False
+
+    async def fake_event_source():
+        nonlocal push_started
+        push_started = True
+        await asyncio.sleep(60)
+        yield {}
+
+    client = MagicMock()
+    client.connect = AsyncMock()
+    client.list_mailboxes = AsyncMock(
+        side_effect=[{"inbox": _mailbox()}, JMAPError("first refresh failed")]
+    )
+    client.get_state = AsyncMock(return_value="s0")
+    client.query_emails = AsyncMock(return_value=[])
+    client.event_source = fake_event_source
+
+    created_coordinators: list[JMAPCoordinator] = []
+    orig_init = JMAPCoordinator.__init__
+
+    def track_init(self, *a, **kw):
+        orig_init(self, *a, **kw)
+        created_coordinators.append(self)
+
+    with (
+        patch("custom_components.jmap.async_get_clientsession", return_value=MagicMock()),
+        patch("custom_components.jmap.JMAPClient", return_value=client),
+        patch.object(JMAPCoordinator, "__init__", track_init),
+    ):
+        with pytest.raises(ConfigEntryNotReady):
+            await async_setup_entry(hass, entry)
+
+    await asyncio.sleep(0)
+    try:
+        assert not push_started, "push loop must not start before first refresh succeeds"
+        assert created_coordinators[0]._push_task is None
+    finally:
+        await created_coordinators[0].async_shutdown()
+
+
+@pytest.mark.asyncio
+async def test_coordinator_shutdown_cancels_polling_timer_and_sets_shutdown_flag():
+    hass, entry, _, _ = _make_hass_and_entry(use_push=False)
+    client = MagicMock()
+    coord = JMAPCoordinator(hass, entry, client)
+
+    unsub = coord.async_add_listener(lambda: None)
+    assert coord._unsub_refresh is not None
+
+    await coord.async_shutdown()
+    try:
+        assert coord._shutdown_requested is True
+        assert coord._unsub_refresh is None
+    finally:
+        unsub()
+
+
+@pytest.mark.asyncio
+async def test_unload_entry_keeps_coordinator_and_services_when_platform_unload_fails():
+    hass, entry, _, _ = _make_hass_and_entry(use_push=False)
+    coord = MagicMock()
+    coord.async_shutdown = AsyncMock()
+    hass.data = {DOMAIN: {entry.entry_id: coord}}
+    hass.config_entries = SimpleNamespace(
+        async_unload_platforms=AsyncMock(return_value=False)
+    )
+    hass.services = SimpleNamespace(async_remove=MagicMock())
+
+    result = await async_unload_entry(hass, entry)
+    assert result is False
+    assert entry.entry_id in hass.data[DOMAIN]
+    coord.async_shutdown.assert_not_awaited()
+    hass.services.async_remove.assert_not_called()

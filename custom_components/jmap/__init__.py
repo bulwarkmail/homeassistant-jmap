@@ -105,6 +105,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await _register_devices(hass, entry, coordinator)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _async_register_services(hass)
+    coordinator.async_start_push()
 
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     return True
@@ -112,25 +113,26 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    coordinator: JMAPCoordinator | None = hass.data.get(DOMAIN, {}).pop(
-        entry.entry_id, None
-    )
-    if coordinator is not None:
-        await coordinator.async_shutdown()
-    if not hass.data.get(DOMAIN):
-        for service in (
-            SERVICE_SEND_EMAIL,
-            SERVICE_MARK_READ,
-            SERVICE_MARK_UNREAD,
-            SERVICE_ARCHIVE,
-            SERVICE_DELETE,
-            SERVICE_MOVE,
-            SERVICE_FLAG,
-            SERVICE_UNFLAG,
-            SERVICE_SEARCH,
-            SERVICE_GET_EMAIL,
-        ):
-            hass.services.async_remove(DOMAIN, service)
+    if unload_ok:
+        coordinator: JMAPCoordinator | None = hass.data.get(DOMAIN, {}).pop(
+            entry.entry_id, None
+        )
+        if coordinator is not None:
+            await coordinator.async_shutdown()
+        if not hass.data.get(DOMAIN):
+            for service in (
+                SERVICE_SEND_EMAIL,
+                SERVICE_MARK_READ,
+                SERVICE_MARK_UNREAD,
+                SERVICE_ARCHIVE,
+                SERVICE_DELETE,
+                SERVICE_MOVE,
+                SERVICE_FLAG,
+                SERVICE_UNFLAG,
+                SERVICE_SEARCH,
+                SERVICE_GET_EMAIL,
+            ):
+                hass.services.async_remove(DOMAIN, service)
     return unload_ok
 
 

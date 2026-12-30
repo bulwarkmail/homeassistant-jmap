@@ -111,8 +111,16 @@ class JMAPCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             raise ConfigEntryAuthFailed(str(err)) from err
         except JMAPError as err:
             raise UpdateFailed(str(err)) from err
-        if self._use_push:
-            self._push_task = self.hass.loop.create_task(self._run_push_loop())
+
+    def async_start_push(self) -> None:
+        """Start the EventSource push loop after initial setup has succeeded."""
+        if not self._use_push or self._push_task is not None:
+            return
+        self._push_task = self.entry.async_create_background_task(
+            self.hass,
+            self._run_push_loop(),
+            name=f"{DOMAIN}_{self.entry.entry_id}_push",
+        )
 
     async def async_shutdown(self) -> None:
         if self._push_task is not None:
@@ -125,6 +133,7 @@ class JMAPCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 pass
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("JMAP push task raised during shutdown")
+        await super().async_shutdown()
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Single tick: refresh mailbox counts and detect new emails."""
