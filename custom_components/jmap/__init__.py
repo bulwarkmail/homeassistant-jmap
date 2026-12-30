@@ -18,7 +18,12 @@ from homeassistant.exceptions import (
 )
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.device_registry import DeviceEntry, DeviceEntryType, async_get as async_get_device_registry
+from homeassistant.helpers.device_registry import (
+    DeviceEntry,
+    DeviceEntryType,
+    async_entries_for_config_entry,
+    async_get as async_get_device_registry,
+)
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from .attachments import check_attachments
@@ -177,9 +182,7 @@ async def _register_devices(
 
     # Remove devices left over from a previous setup that registered every mailbox.
     account_identifier = (DOMAIN, entry.entry_id)
-    for device in list(registry.devices.values()):
-        if entry.entry_id not in device.config_entries:
-            continue
+    for device in async_entries_for_config_entry(registry, entry.entry_id):
         if account_identifier in device.identifiers:
             continue
         keep = False
