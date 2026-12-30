@@ -15,6 +15,7 @@ from homeassistant.components.notify import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .attachments import check_attachments
@@ -31,6 +32,7 @@ from .const import (
     DOMAIN,
 )
 from .coordinator import JMAPCoordinator
+from .jmap_client import JMAPError
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -77,17 +79,17 @@ class JMAPNotifyEntity(NotifyEntity):
         targets = kwargs.get(ATTR_TARGET) or data.get("to")
         if isinstance(targets, str):
             targets = [targets]
-        if not targets:
-            raise ValueError(
-                "JMAP notify requires at least one recipient (set 'target' or data.to)"
-            )
 
         attachments = await asyncio.to_thread(
             check_attachments, self._coordinator.hass, data.get(ATTR_ATTACHMENTS)
         )
 
         entry = self._coordinator.entry
-        identities = await self._coordinator.client.list_identities()
+        try:
+            identities = await self._coordinator.client.list_identities()
+        except JMAPError as err:
+            raise HomeAssistantError(str(err)) from err
+
         identity_id = (
             data.get(CONF_IDENTITY_ID)
             or entry.options.get(CONF_IDENTITY_ID)
@@ -95,34 +97,46 @@ class JMAPNotifyEntity(NotifyEntity):
             or (identities[0]["id"] if identities else None)
         )
         if identity_id is None:
-            raise ValueError("Account has no identities for sending")
+            raise HomeAssistantError("Account has no identities for sending")
+
+        ident = next(
+            (i for i in identities if i["id"] == identity_id),
+            identities[0] if identities else None,
+        )
+        if not targets:
+            default_email = (ident or {}).get("email") or ""
+            if default_email and not default_email.startswith("*@"):
+                targets = [default_email]
+            else:
+                raise HomeAssistantError(
+                    "JMAP notify requires at least one recipient (set 'target' or data.to)"
+                )
 
         from_name = entry.options.get(CONF_FROM_NAME) or entry.data.get(CONF_FROM_NAME)
         from_addr = None
         if data.get(ATTR_FROM) or from_name:
-            ident = next(
-                (i for i in identities if i["id"] == identity_id),
-                identities[0] if identities else None,
-            )
             if ident is not None:
                 from_addr = {
                     "email": data.get(ATTR_FROM) or ident["email"],
                     "name": from_name or ident.get("name") or "",
                 }
 
-        await self._coordinator.client.send_email(
-            identity_id=identity_id,
-            to=targets,
-            subject=title or kwargs.get(ATTR_TITLE) or data.get("subject") or "(no subject)",
-            text=message,
-            html=data.get(ATTR_HTML),
-            cc=data.get(ATTR_CC),
-            bcc=data.get(ATTR_BCC),
-            reply_to=data.get(ATTR_REPLY_TO),
-            from_address=from_addr,
-            attachments=attachments,
-            headers=data.get(ATTR_HEADERS),
-        )
+        try:
+            await self._coordinator.client.send_email(
+                identity_id=identity_id,
+                to=targets,
+                subject=title or kwargs.get(ATTR_TITLE) or data.get("subject") or "(no subject)",
+                text=message,
+                html=data.get(ATTR_HTML),
+                cc=data.get(ATTR_CC),
+                bcc=data.get(ATTR_BCC),
+                reply_to=data.get(ATTR_REPLY_TO),
+                from_address=from_addr,
+                attachments=attachments,
+                headers=data.get(ATTR_HEADERS),
+            )
+        except JMAPError as err:
+            raise HomeAssistantError(str(err)) from err
 
 
 class JMAPLegacyNotifyService(BaseNotificationService):
