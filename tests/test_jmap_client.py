@@ -403,6 +403,7 @@ async def test_send_email_maps_custom_headers_to_rfc8621_properties(
             "References": "<root@example.org> <orig@example.org>",
             "X-Automation": "doorbell",
             "MIME-Version": "1.0",
+            "Content-Language": "de",
         },
     )
     created_email = fake_jmap_server.state["emails"]["e2"]
@@ -411,4 +412,5 @@ async def test_send_email_maps_custom_headers_to_rfc8621_properties(
     assert created_email["references"] == ["root@example.org", "orig@example.org"]
     assert created_email["header:X-Automation"] == "doorbell"
     assert "header:MIME-Version" not in created_email
+    assert "header:Content-Language" not in created_email
 

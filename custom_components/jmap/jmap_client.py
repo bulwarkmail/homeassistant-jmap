@@ -1009,9 +1009,7 @@ class JMAPClient:
             "bcc",
             "reply-to",
             "subject",
-            "content-type",
             "mime-version",
-            "content-transfer-encoding",
             "date",
         }
         for raw_name, raw_val in headers.items():
@@ -1030,7 +1028,8 @@ class JMAPClient:
                 ids = cls._parse_message_ids(value)
                 if ids:
                     draft["messageId"] = ids
-            elif lower in reserved:
+            # Content-* belongs to a body part, the server refuses it on the mail itself.
+            elif lower in reserved or lower.startswith("content-"):
                 continue
             elif re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", name):
                 draft[f"header:{name}"] = value
