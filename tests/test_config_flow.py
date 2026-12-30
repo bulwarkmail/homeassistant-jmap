@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from custom_components.jmap.config_flow import (
+    JMAPConfigFlow,
     JMAPOptionsFlow,
     _normalize_credentials,
     cv_ensure_list,
@@ -183,3 +184,45 @@ async def test_options_flow_schema_serializes_for_home_assistant_ui():
         }
     )
     assert validated[CONF_MONITORED_MAILBOXES] == ["mb-receipts"]
+
+
+@pytest.mark.asyncio
+async def test_reauth_with_new_password_clears_expired_token(
+    fake_jmap_server, http_session
+):
+    entry = SimpleNamespace(
+        entry_id="entry-reauth",
+        title="you@example.com",
+        data={
+            CONF_SERVER_URL: str(fake_jmap_server.make_url("")),
+            CONF_TOKEN: "expired-token",
+            CONF_USERNAME: "you",
+            CONF_PASSWORD: "old-password",
+            CONF_VERIFY_SSL: True,
+        },
+        options={},
+    )
+    flow = JMAPConfigFlow()
+    flow.context = {"entry_id": entry.entry_id}
+    flow.hass = SimpleNamespace(
+        config_entries=SimpleNamespace(
+            async_get_entry=lambda eid: entry if eid == entry.entry_id else None,
+            async_update_entry=MagicMock(),
+            async_reload=AsyncMock(),
+        )
+    )
+
+    with patch(
+        "custom_components.jmap.config_flow.async_get_clientsession",
+        return_value=http_session,
+    ):
+        form = await flow.async_step_reauth(entry.data)
+        assert form["type"] == "form"
+
+        result = await flow.async_step_reauth_confirm({CONF_PASSWORD: "secret"})
+
+    assert result["type"] == "abort"
+    assert result["reason"] == "reauth_successful"
+    updated_data = flow.hass.config_entries.async_update_entry.call_args.kwargs["data"]
+    assert updated_data[CONF_TOKEN] is None
+    assert updated_data[CONF_PASSWORD] == "secret"

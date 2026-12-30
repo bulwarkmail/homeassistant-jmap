@@ -121,7 +121,17 @@ class JMAPConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         assert self._reauth_entry is not None
         errors: dict[str, str] = {}
         if user_input is not None:
-            merged = {**self._reauth_entry.data, **user_input}
+            merged = dict(self._reauth_entry.data)
+            new_token = (user_input.get(CONF_TOKEN) or "").strip()
+            new_password = user_input.get(CONF_PASSWORD) or ""
+            if new_token:
+                merged[CONF_TOKEN] = new_token
+            elif new_password:
+                merged[CONF_TOKEN] = None
+                merged[CONF_PASSWORD] = new_password
+            else:
+                merged.update(user_input)
+            merged = _normalize_credentials(merged)
             try:
                 await _probe(self.hass, merged)
             except JMAPAuthError:
