@@ -985,14 +985,16 @@ class JMAPClient:
                             content_type,
                         )
                     _LOGGER.info("JMAP push channel connected: %s", url)
-                    backoff = 1.0
                     event_count = 0
+                    saw_frame = False
                     event_type: str | None = None
                     data_buf: list[str] = []
                     async for raw in resp.content:
                         line = raw.decode("utf-8", errors="replace").rstrip("\n").rstrip("\r")
                         if not line:
                             if data_buf:
+                                saw_frame = True
+                                backoff = 1.0
                                 payload = "\n".join(data_buf)
                                 data_buf = []
                                 # Accept any event type that's plausibly a state change:
@@ -1022,9 +1024,15 @@ class JMAPClient:
                         elif line.startswith("data:"):
                             data_buf.append(line[5:].lstrip())
                     _LOGGER.info(
-                        "JMAP push stream closed by server after %d event(s); reconnecting",
+                        "JMAP push stream closed by server after %d event(s); reconnecting in %.1fs",
                         event_count,
+                        1.0 if saw_frame else backoff,
                     )
+                    if saw_frame:
+                        await asyncio.sleep(1.0)
+                    else:
+                        await asyncio.sleep(backoff)
+                        backoff = min(backoff * 2, 60)
             except (ClientError, asyncio.TimeoutError) as err:
                 _LOGGER.warning(
                     "JMAP event source disconnected (%s); reconnecting in %.1fs",

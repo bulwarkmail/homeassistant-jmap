@@ -1,7 +1,10 @@
 """Unit tests for the JMAP client against an in-process fake server."""
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import pytest
+from aiohttp import web
 
 from custom_components.jmap.jmap_client import (
     JMAPAuthError,
@@ -243,4 +246,61 @@ async def test_refused_email_set_actions_raise_method_error(fake_jmap_server, ht
             subject="Test",
             text="Body",
         )
+
+
+@pytest.mark.asyncio
+async def test_event_source_backs_off_when_server_closes_stream_without_events(
+    aiohttp_server, http_session
+):
+    hits = 0
+
+    async def session_handler(request: web.Request) -> web.Response:
+        base = str(request.url.with_path(""))
+        return web.json_response(
+            {
+                "username": "you@example.org",
+                "apiUrl": f"{base}/jmap",
+                "downloadUrl": f"{base}/dl/{{blobId}}",
+                "uploadUrl": f"{base}/upload/{{accountId}}",
+                "eventSourceUrl": f"{base}/sse",
+                "primaryAccounts": {"urn:ietf:params:jmap:mail": "acct1"},
+                "capabilities": {},
+            }
+        )
+
+    async def sse_handler(request: web.Request) -> web.Response:
+        nonlocal hits
+        hits += 1
+        if hits <= 2:
+            return web.Response(status=200, content_type="text/event-stream", text="")
+        return web.Response(
+            status=200,
+            content_type="text/event-stream",
+            text='event: state\ndata: {"changed":{"acct1":{"Email":"s1"}}}\n\n',
+        )
+
+    app = web.Application()
+    app.router.add_get("/.well-known/jmap", session_handler)
+    app.router.add_get("/sse", sse_handler)
+    server = await aiohttp_server(app)
+
+    client = JMAPClient(
+        http_session,
+        server_url=str(server.make_url("")),
+        token="tok",
+    )
+    await client.connect()
+
+    sleeps: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        sleeps.append(delay)
+
+    with patch("custom_components.jmap.jmap_client.asyncio.sleep", side_effect=fake_sleep):
+        stream = client.event_source()
+        first = await anext(stream)
+        await stream.aclose()
+
+    assert first["changed"]["acct1"]["Email"] == "s1"
+    assert sleeps == [1.0, 2.0]
 
