@@ -228,9 +228,23 @@ async def fake_jmap_server(aiohttp_server):
                 )
             elif method == "Email/set":
                 updated: dict[str, Any] = {}
+                not_updated: dict[str, Any] = {}
                 for eid, patch in (args.get("update") or {}).items():
                     email = state["emails"].get(eid)
                     if email is None:
+                        not_updated[eid] = {
+                            "type": "notFound",
+                            "description": f"Email {eid} not found",
+                        }
+                        continue
+                    mb_patch = patch.get("mailboxIds")
+                    if isinstance(mb_patch, dict) and any(
+                        mb_id not in state["mailboxes"] for mb_id in mb_patch
+                    ):
+                        not_updated[eid] = {
+                            "type": "invalidProperties",
+                            "description": "Target mailbox does not exist",
+                        }
                         continue
                     for key, value in patch.items():
                         if key.startswith("keywords/"):
@@ -241,17 +255,30 @@ async def fake_jmap_server(aiohttp_server):
                                 email["keywords"][kw] = True
                         elif key == "mailboxIds":
                             email["mailboxIds"] = value
-                    updated[eid] = email
+                    updated[eid] = None
                 created: dict[str, Any] = {}
+                not_created: dict[str, Any] = {}
                 for create_id, draft in (args.get("create") or {}).items():
+                    if state.get("fail_email_create"):
+                        not_created[create_id] = state["fail_email_create"]
+                        continue
                     new_id = f"e{len(state['emails'])+1}"
                     draft["id"] = new_id
                     draft.setdefault("blobId", f"b{new_id}")
                     draft.setdefault("threadId", f"t{new_id}")
                     state["emails"][new_id] = draft
                     created[create_id] = {"id": new_id, "blobId": draft["blobId"]}
+                destroyed: list[str] = []
+                not_destroyed: dict[str, Any] = {}
                 for eid in args.get("destroy") or []:
+                    if eid not in state["emails"]:
+                        not_destroyed[eid] = {
+                            "type": "notFound",
+                            "description": f"Email {eid} not found",
+                        }
+                        continue
                     state["emails"].pop(eid, None)
+                    destroyed.append(eid)
                 method_responses.append(
                     [
                         "Email/set",
@@ -260,8 +287,11 @@ async def fake_jmap_server(aiohttp_server):
                             "oldState": state["email_state"],
                             "newState": "s1",
                             "created": created,
+                            "notCreated": not_created or None,
                             "updated": updated,
-                            "destroyed": args.get("destroy") or [],
+                            "notUpdated": not_updated or None,
+                            "destroyed": destroyed,
+                            "notDestroyed": not_destroyed or None,
                         },
                         rid,
                     ]

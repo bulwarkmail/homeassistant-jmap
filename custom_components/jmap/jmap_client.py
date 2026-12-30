@@ -653,10 +653,53 @@ class JMAPClient:
         )
         return responses[0][1].get("state", "")
 
+    @staticmethod
+    def _find_response(
+        responses: list[list[Any]], method: str
+    ) -> dict[str, Any]:
+        resp = next((r for r in responses if r and r[0] == method), None)
+        if resp is None or not isinstance(resp[1], dict):
+            raise JMAPError(f"No {method} response")
+        return resp[1]
+
+    @classmethod
+    def _check_email_set_updated(
+        cls, responses: list[list[Any]], email_id: str
+    ) -> None:
+        result = cls._find_response(responses, "Email/set")
+        not_updated = result.get("notUpdated") or {}
+        if email_id in not_updated:
+            err = not_updated[email_id] or {}
+            raise JMAPMethodError(
+                method="Email/set",
+                error_type=err.get("type", "unknown"),
+                description=err.get("description"),
+            )
+        updated = result.get("updated") or {}
+        if email_id not in updated:
+            raise JMAPError(f"Email/set did not update email '{email_id}'")
+
+    @classmethod
+    def _check_email_set_destroyed(
+        cls, responses: list[list[Any]], email_id: str
+    ) -> None:
+        result = cls._find_response(responses, "Email/set")
+        not_destroyed = result.get("notDestroyed") or {}
+        if email_id in not_destroyed:
+            err = not_destroyed[email_id] or {}
+            raise JMAPMethodError(
+                method="Email/set",
+                error_type=err.get("type", "unknown"),
+                description=err.get("description"),
+            )
+        destroyed = result.get("destroyed") or []
+        if email_id not in destroyed:
+            raise JMAPError(f"Email/set did not destroy email '{email_id}'")
+
     async def set_keyword(
         self, email_id: str, keyword: str, value: bool
     ) -> None:
-        await self.invoke(
+        responses = await self.invoke(
             [
                 [
                     "Email/set",
@@ -668,6 +711,7 @@ class JMAPClient:
                 ]
             ]
         )
+        self._check_email_set_updated(responses, email_id)
 
     async def mark_read(self, email_id: str, read: bool = True) -> None:
         await self.set_keyword(email_id, "$seen", read)
@@ -677,7 +721,7 @@ class JMAPClient:
 
     async def move(self, email_id: str, target_mailbox_id: str) -> None:
         """Replace mailboxIds with a single target mailbox."""
-        await self.invoke(
+        responses = await self.invoke(
             [
                 [
                     "Email/set",
@@ -691,6 +735,7 @@ class JMAPClient:
                 ]
             ]
         )
+        self._check_email_set_updated(responses, email_id)
 
     async def archive(self, email_id: str) -> None:
         archive_mb = await self.find_mailbox_by_role(ROLE_ARCHIVE)
@@ -699,7 +744,7 @@ class JMAPClient:
         await self.move(email_id, archive_mb.id)
 
     async def delete(self, email_id: str) -> None:
-        await self.invoke(
+        responses = await self.invoke(
             [
                 [
                     "Email/set",
@@ -711,6 +756,7 @@ class JMAPClient:
                 ]
             ]
         )
+        self._check_email_set_destroyed(responses, email_id)
 
     async def list_identities(self) -> list[dict[str, Any]]:
         if self._identity_cache is not None:
@@ -861,14 +907,24 @@ class JMAPClient:
             self._next_id(),
         ]
         responses = await self.invoke([set_call, submit_call])
+        email_set_resp = next((r for r in responses if r and r[0] == "Email/set"), None)
+        if email_set_resp is not None:
+            not_created_email = (email_set_resp[1] or {}).get("notCreated") or {}
+            if not_created_email:
+                err = next(iter(not_created_email.values())) or {}
+                raise JMAPMethodError(
+                    method="Email/set",
+                    error_type=err.get("type", "unknown"),
+                    description=err.get("description"),
+                )
         submission_resp = next(
-            (r for r in responses if r[0] == "EmailSubmission/set"), None
+            (r for r in responses if r and r[0] == "EmailSubmission/set"), None
         )
         if submission_resp is None:
             raise JMAPError("No EmailSubmission/set response")
         not_created = (submission_resp[1] or {}).get("notCreated") or {}
         if not_created:
-            err = next(iter(not_created.values()))
+            err = next(iter(not_created.values())) or {}
             raise JMAPMethodError(
                 method="EmailSubmission/set",
                 error_type=err.get("type", "unknown"),

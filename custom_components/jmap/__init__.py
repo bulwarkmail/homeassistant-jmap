@@ -413,9 +413,22 @@ def _async_register_services(hass: HomeAssistant) -> None:
         ),
     }
 
+    def _wrap_jmap_errors(handler):
+        async def _wrapped(call: ServiceCall) -> Any:
+            try:
+                return await handler(call)
+            except JMAPError as err:
+                raise HomeAssistantError(str(err)) from err
+
+        return _wrapped
+
     for name, (schema, handler, supports) in schemas.items():
         if hass.services.has_service(DOMAIN, name):
             continue
         hass.services.async_register(
-            DOMAIN, name, handler, schema=schema, supports_response=supports
+            DOMAIN,
+            name,
+            _wrap_jmap_errors(handler),
+            schema=schema,
+            supports_response=supports,
         )

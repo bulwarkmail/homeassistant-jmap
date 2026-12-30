@@ -6,6 +6,7 @@ import pytest
 from custom_components.jmap.jmap_client import (
     JMAPAuthError,
     JMAPClient,
+    JMAPMethodError,
 )
 
 
@@ -216,4 +217,30 @@ async def test_get_email_with_body_cuts_long_bodies(fake_jmap_server, http_sessi
 async def test_get_email_with_body_unknown_id(fake_jmap_server, http_session):
     client = await _client(fake_jmap_server, http_session)
     assert await client.get_email_with_body("nope", 65536) is None
+
+
+@pytest.mark.asyncio
+async def test_refused_email_set_actions_raise_method_error(fake_jmap_server, http_session):
+    client = await _client(fake_jmap_server, http_session)
+
+    with pytest.raises(JMAPMethodError, match="notFound"):
+        await client.mark_read("missing", True)
+
+    with pytest.raises(JMAPMethodError, match="invalidProperties"):
+        await client.move("e1", "no-such-mailbox")
+
+    with pytest.raises(JMAPMethodError, match="notFound"):
+        await client.delete("missing")
+
+    fake_jmap_server.state["fail_email_create"] = {
+        "type": "invalidProperties",
+        "description": "Draft rejected",
+    }
+    with pytest.raises(JMAPMethodError, match="Draft rejected"):
+        await client.send_email(
+            identity_id="id1",
+            to=["alice@example.com"],
+            subject="Test",
+            text="Body",
+        )
 
