@@ -82,6 +82,7 @@ class JMAPCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._email_state: str | None = None
         self._push_task: asyncio.Task[None] | None = None
         self._known_email_ids: _BoundedIdSet = _BoundedIdSet(_KNOWN_EMAIL_ID_CAP)
+        self._refresh_lock = asyncio.Lock()
         init_kwargs: dict[str, Any] = {
             "name": f"{DOMAIN} {entry.title}",
             "update_interval": timedelta(seconds=poll_seconds),
@@ -127,39 +128,36 @@ class JMAPCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def _async_update_data(self) -> dict[str, Any]:
         """Single tick: refresh mailbox counts and detect new emails."""
+        async with self._refresh_lock:
+            return await self._async_update_data_locked()
+
+    async def _async_update_data_locked(self) -> dict[str, Any]:
         try:
             mailboxes = await self.client.list_mailboxes(force_refresh=True)
-            new_emails: list[Email] = []
+            fetched_new: list[Email] = []
             destroyed_ids: list[str] = []
+            next_state = self._email_state
             if self._email_state is not None:
                 try:
                     (
-                        new_state,
+                        next_state,
                         created,
                         _updated,
                         destroyed,
                     ) = await self.client.email_changes(self._email_state)
-                    self._email_state = new_state
                     destroyed_ids = destroyed
                     if created:
-                        fetched = await self.client.get_emails(created)
-                        for email in fetched:
-                            if email.id in self._known_email_ids:
-                                continue
-                            self._known_email_ids.add(email.id)
-                            new_emails.append(email)
+                        fetched_new = await self.client.get_emails(created)
                 except JMAPMethodError as err:
                     if err.error_type == "cannotCalculateChanges":
                         _LOGGER.debug(
                             "JMAP state expired, resyncing from latest emails"
                         )
-                        self._email_state = await self.client.get_state()
+                        next_state = await self.client.get_state()
                     else:
                         raise
             else:
-                self._email_state = await self.client.get_state()
-
-            self._fire_events(new_emails, destroyed_ids, mailboxes)
+                next_state = await self.client.get_state()
 
             latest_unread: list[Email] = []
             latest_inbox: list[Email] = []
@@ -171,6 +169,16 @@ class JMAPCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     mailbox_id=inbox.id, limit=10
                 )
                 latest_unread = [e for e in latest_inbox if e.is_unread]
+
+            new_emails: list[Email] = []
+            for email in fetched_new:
+                if email.id in self._known_email_ids:
+                    continue
+                self._known_email_ids.add(email.id)
+                new_emails.append(email)
+
+            self._fire_events(new_emails, destroyed_ids, mailboxes)
+            self._email_state = next_state
 
             return {
                 "mailboxes": mailboxes,
