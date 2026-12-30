@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from collections import deque
 from datetime import timedelta
@@ -9,6 +10,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .const import (
@@ -80,12 +82,15 @@ class JMAPCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._email_state: str | None = None
         self._push_task: asyncio.Task[None] | None = None
         self._known_email_ids: _BoundedIdSet = _BoundedIdSet(_KNOWN_EMAIL_ID_CAP)
-        super().__init__(
-            hass,
-            _LOGGER,
-            name=f"{DOMAIN} {entry.title}",
-            update_interval=timedelta(seconds=poll_seconds),
-        )
+        init_kwargs: dict[str, Any] = {
+            "name": f"{DOMAIN} {entry.title}",
+            "update_interval": timedelta(seconds=poll_seconds),
+        }
+        if "config_entry" in inspect.signature(DataUpdateCoordinator.__init__).parameters:
+            init_kwargs["config_entry"] = entry
+        super().__init__(hass, _LOGGER, **init_kwargs)
+        if getattr(self, "config_entry", None) is None:
+            self.config_entry = entry
 
     async def async_setup(self) -> None:
         """Authenticate, fetch initial mailbox state, prime the email-id baseline."""
@@ -102,7 +107,7 @@ class JMAPCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
                 self._known_email_ids.replace({e.id for e in latest})
         except JMAPAuthError as err:
-            raise ConfigEntryAuthFailedShim(str(err)) from err
+            raise ConfigEntryAuthFailed(str(err)) from err
         except JMAPError as err:
             raise UpdateFailed(str(err)) from err
         if self._use_push:
@@ -174,7 +179,7 @@ class JMAPCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "state": self._email_state,
             }
         except JMAPAuthError as err:
-            raise ConfigEntryAuthFailedShim(str(err)) from err
+            raise ConfigEntryAuthFailed(str(err)) from err
         except JMAPError as err:
             raise UpdateFailed(str(err)) from err
 
@@ -244,10 +249,7 @@ class JMAPCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except asyncio.CancelledError:
             raise
         except JMAPAuthError as err:
-            _LOGGER.error("JMAP push auth failed, falling back to polling: %s", err)
+            _LOGGER.error("JMAP push auth failed; starting reauth: %s", err)
+            self.entry.async_start_reauth(self.hass)
         except Exception as err:  # noqa: BLE001
             _LOGGER.exception("JMAP push loop terminated: %s", err)
-
-
-class ConfigEntryAuthFailedShim(UpdateFailed):
-    """Marker subclass so we can detect auth failures without importing from HA core in tests."""

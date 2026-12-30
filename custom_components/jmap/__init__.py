@@ -61,7 +61,7 @@ from .const import (
     SERVICE_SEND_EMAIL,
     SERVICE_UNFLAG,
 )
-from .coordinator import ConfigEntryAuthFailedShim, JMAPCoordinator
+from .coordinator import JMAPCoordinator
 from .jmap_client import JMAPAuthError, JMAPClient, JMAPError, mailbox_path
 
 _LOGGER = logging.getLogger(__name__)
@@ -93,8 +93,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     try:
         await coordinator.async_setup()
         await coordinator.async_config_entry_first_refresh()
-    except ConfigEntryAuthFailedShim as err:
-        raise ConfigEntryAuthFailed(str(err)) from err
+    except ConfigEntryAuthFailed:
+        raise
     except JMAPAuthError as err:
         raise ConfigEntryAuthFailed(str(err)) from err
     except (JMAPError, UpdateFailed) as err:
