@@ -189,3 +189,64 @@ def test_daily_inbox_summary_blueprint_uses_unread_filter_total_and_account():
     assert "account" in data
     vars_step = doc["action"][1]["variables"]
     assert "result.total" in vars_step["count"]
+
+
+def test_package_delivery_blueprint_matches_case_insensitively_and_skips_junk():
+    from jinja2 import Environment
+
+    bp_path = (
+        Path(__file__).resolve().parent.parent
+        / "blueprints"
+        / "automation"
+        / "jmap"
+        / "package_delivery_alert.yaml"
+    )
+    loader = yaml.SafeLoader
+    loader.add_constructor("!input", lambda l, node: f"!input:{l.construct_scalar(node)}")
+    doc = yaml.load(bp_path.read_text(encoding="utf-8"), Loader=loader)
+    tmpl = Environment().from_string(doc["condition"][0]["value_template"])
+
+    rendered_kw = tmpl.render(
+        senders=["Tracking@DHL"],
+        kws=["Delivered", "Out For Delivery"],
+        trigger={
+            "event": {
+                "data": {
+                    "from": ["noreply@shop.example.org"],
+                    "subject": "Your parcel was DELIVERED today",
+                    "mailbox_roles": ["inbox"],
+                }
+            }
+        },
+    ).strip()
+    assert rendered_kw == "True"
+
+    rendered_sender = tmpl.render(
+        senders=["Tracking@DHL"],
+        kws=["unrelated"],
+        trigger={
+            "event": {
+                "data": {
+                    "from": ["tracking@dhl.example.org"],
+                    "subject": "Shipment update",
+                    "mailbox_roles": ["inbox"],
+                }
+            }
+        },
+    ).strip()
+    assert rendered_sender == "True"
+
+    rendered_junk = tmpl.render(
+        senders=["Tracking@DHL"],
+        kws=["Delivered"],
+        trigger={
+            "event": {
+                "data": {
+                    "from": ["tracking@dhl.example.org"],
+                    "subject": "DELIVERED",
+                    "mailbox_roles": ["junk"],
+                }
+            }
+        },
+    ).strip()
+    assert rendered_junk == "False"
