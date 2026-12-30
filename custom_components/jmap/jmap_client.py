@@ -885,9 +885,7 @@ class JMAPClient:
         if attachments_data:
             draft["attachments"] = attachments_data
         if headers:
-            draft["headers"] = [
-                {"name": k, "value": v} for k, v in headers.items()
-            ]
+            self._apply_custom_headers(draft, headers)
 
         create_id = "draft"
         submit_id = "submission"
@@ -963,6 +961,50 @@ class JMAPClient:
             )
         sep = "&" if "?" in template else "?"
         return f"{template}{sep}types=*&closeafter=no&ping=30"
+
+    @staticmethod
+    def _parse_message_ids(value: str) -> list[str]:
+        bracketed = re.findall(r"<([^<>\s]+)>", value)
+        if bracketed:
+            return [m.strip() for m in bracketed if m.strip()]
+        return [part.strip("<>") for part in re.split(r"[\s,]+", value.strip()) if part.strip("<>")]
+
+    @classmethod
+    def _apply_custom_headers(
+        cls, draft: dict[str, Any], headers: Mapping[str, str]
+    ) -> None:
+        reserved = {
+            "from",
+            "to",
+            "cc",
+            "bcc",
+            "reply-to",
+            "subject",
+            "content-type",
+            "mime-version",
+            "content-transfer-encoding",
+            "date",
+        }
+        for raw_name, raw_val in headers.items():
+            name = raw_name.strip()
+            lower = name.lower()
+            value = str(raw_val).replace("\r", "").replace("\n", "").strip()
+            if lower == "in-reply-to":
+                ids = cls._parse_message_ids(value)
+                if ids:
+                    draft["inReplyTo"] = ids
+            elif lower == "references":
+                ids = cls._parse_message_ids(value)
+                if ids:
+                    draft["references"] = ids
+            elif lower == "message-id":
+                ids = cls._parse_message_ids(value)
+                if ids:
+                    draft["messageId"] = ids
+            elif lower in reserved:
+                continue
+            elif re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", name):
+                draft[f"header:{name}"] = value
 
     @staticmethod
     def _normalize_address(addr: str | Mapping[str, str]) -> dict[str, str]:

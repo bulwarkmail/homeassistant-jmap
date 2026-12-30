@@ -387,3 +387,28 @@ async def test_timeouts_in_connect_invoke_and_upload_translate_to_jmap_error(
         with pytest.raises(JMAPError, match="timed out"):
             await client.upload_blob(b"hi", "text/plain")
 
+
+@pytest.mark.asyncio
+async def test_send_email_maps_custom_headers_to_rfc8621_properties(
+    fake_jmap_server, http_session
+):
+    client = await _client(fake_jmap_server, http_session)
+    await client.send_email(
+        identity_id="id1",
+        to=["alice@example.org"],
+        subject="Re: Alert",
+        text="Acknowledged",
+        headers={
+            "In-Reply-To": "<orig@example.org>",
+            "References": "<root@example.org> <orig@example.org>",
+            "X-Automation": "doorbell",
+            "MIME-Version": "1.0",
+        },
+    )
+    created_email = fake_jmap_server.state["emails"]["e2"]
+    assert "headers" not in created_email
+    assert created_email["inReplyTo"] == ["orig@example.org"]
+    assert created_email["references"] == ["root@example.org", "orig@example.org"]
+    assert created_email["header:X-Automation"] == "doorbell"
+    assert "header:MIME-Version" not in created_email
+
