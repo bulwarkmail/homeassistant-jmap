@@ -19,10 +19,10 @@ async def _call(service, user_id):
         return SimpleNamespace(is_admin=wanted == "admin")
 
     async def query(**kwargs):
-        return []
+        return [], 0
 
     coordinator = SimpleNamespace(
-        client=SimpleNamespace(get_email_with_body=read, query_emails=query)
+        client=SimpleNamespace(get_email_with_body=read, query_emails_with_total=query)
     )
     hass = SimpleNamespace(
         data={jmap.DOMAIN: {"entry": coordinator}},
@@ -40,7 +40,7 @@ async def _call(service, user_id):
 @pytest.mark.parametrize("user_id", [None, "admin"])
 async def test_automations_and_admins_read(user_id):
     assert await _call(jmap.SERVICE_GET_EMAIL, user_id) == {"text": "body"}
-    assert await _call(jmap.SERVICE_SEARCH, user_id) == {"emails": []}
+    assert await _call(jmap.SERVICE_SEARCH, user_id) == {"emails": [], "total": 0}
 
 
 @pytest.mark.parametrize("service", [jmap.SERVICE_GET_EMAIL, jmap.SERVICE_SEARCH])

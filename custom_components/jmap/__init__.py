@@ -34,10 +34,12 @@ from .const import (
     ATTR_LIMIT,
     ATTR_MAILBOX_ID,
     ATTR_MAILBOX_NAME,
+    ATTR_MAILBOX_ROLE,
     ATTR_QUERY,
     ATTR_REPLY_TO,
     ATTR_SUBJECT,
     ATTR_TO,
+    ATTR_UNREAD_ONLY,
     CONF_FROM_NAME,
     CONF_IDENTITY_ID,
     CONF_MONITORED_MAILBOXES,
@@ -196,7 +198,7 @@ def _resolve_coordinator(hass: HomeAssistant, account: str | None) -> JMAPCoordi
     entries: dict[str, JMAPCoordinator] = hass.data.get(DOMAIN, {})
     if not entries:
         raise ServiceValidationError("No JMAP accounts configured")
-    if account is None:
+    if not account:
         if len(entries) == 1:
             return next(iter(entries.values()))
         raise ServiceValidationError(
@@ -311,13 +313,24 @@ def _async_register_services(hass: HomeAssistant) -> None:
     async def search(call: ServiceCall) -> ServiceResponse:
         await require_reader(call)
         coord = coordinator_for(call)
-        emails = await coord.client.query_emails(
+        mailbox_id = call.data.get(ATTR_MAILBOX_ID)
+        if not mailbox_id and call.data.get(ATTR_MAILBOX_ROLE):
+            role = call.data[ATTR_MAILBOX_ROLE]
+            mb = await coord.client.find_mailbox_by_role(role)
+            if mb is None:
+                raise ServiceValidationError(f"No mailbox with role '{role}'")
+            mailbox_id = mb.id
+        emails, total = await coord.client.query_emails_with_total(
             text=call.data.get(ATTR_QUERY),
             from_address=call.data.get(ATTR_FROM),
-            mailbox_id=call.data.get(ATTR_MAILBOX_ID),
+            mailbox_id=mailbox_id,
+            unread_only=bool(call.data.get(ATTR_UNREAD_ONLY, False)),
             limit=int(call.data.get(ATTR_LIMIT, 20)),
         )
-        return {"emails": [e.to_event_payload() for e in emails]}
+        return {
+            "emails": [e.to_event_payload() for e in emails],
+            "total": total,
+        }
 
     async def get_email(call: ServiceCall) -> ServiceResponse:
         await require_reader(call)
@@ -400,6 +413,8 @@ def _async_register_services(hass: HomeAssistant) -> None:
                     vol.Optional(ATTR_QUERY): cv.string,
                     vol.Optional(ATTR_FROM): cv.string,
                     vol.Optional(ATTR_MAILBOX_ID): cv.string,
+                    vol.Optional(ATTR_MAILBOX_ROLE): cv.string,
+                    vol.Optional(ATTR_UNREAD_ONLY, default=False): cv.boolean,
                     vol.Optional(ATTR_LIMIT, default=20): vol.All(
                         vol.Coerce(int), vol.Range(min=1, max=200)
                     ),

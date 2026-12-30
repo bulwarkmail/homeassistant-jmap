@@ -2,21 +2,25 @@
 from __future__ import annotations
 
 import inspect
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import yaml
 from homeassistant.core import ServiceCall
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from custom_components.jmap import _async_register_services
 from custom_components.jmap.const import (
     ATTR_EMAIL_ID,
+    ATTR_LIMIT,
     ATTR_MAILBOX_ID,
     DOMAIN,
     SERVICE_MOVE,
+    SERVICE_SEARCH,
 )
-from custom_components.jmap.jmap_client import JMAPMethodError
+from custom_components.jmap.jmap_client import JMAPClient, JMAPMethodError
 
 
 def _make_service_hass(coordinators: dict[str, MagicMock]):
@@ -78,3 +82,110 @@ async def test_move_service_raises_home_assistant_error_when_server_rejects():
             {ATTR_EMAIL_ID: "m1", ATTR_MAILBOX_ID: "gone"},
         )
     coord.async_request_refresh.assert_not_awaited()
+
+
+def _email_dict(eid: str, mailbox: str, seen: bool, subject: str) -> dict:
+    return {
+        "id": eid,
+        "blobId": f"b-{eid}",
+        "threadId": f"t-{eid}",
+        "mailboxIds": {mailbox: True},
+        "keywords": {"$seen": True} if seen else {},
+        "from": [{"email": "alice@example.org", "name": "Alice"}],
+        "to": [{"email": "you@example.org"}],
+        "cc": [],
+        "subject": subject,
+        "receivedAt": "2026-01-01T00:00:00Z",
+        "sentAt": "2026-01-01T00:00:00Z",
+        "size": 100,
+        "preview": "Body preview",
+        "hasAttachment": False,
+        "messageId": [f"<{eid}@example.org>"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_search_supports_unread_only_mailbox_role_total_and_multi_account(
+    fake_jmap_server, http_session
+):
+    fake_jmap_server.state["emails"] = {
+        "e1": _email_dict("e1", "inbox", False, "Unread 1"),
+        "e2": _email_dict("e2", "inbox", False, "Unread 2"),
+        "e3": _email_dict("e3", "inbox", False, "Unread 3"),
+        "e4": _email_dict("e4", "inbox", True, "Already read"),
+        "e5": _email_dict("e5", "archive", False, "Archived unread"),
+    }
+    client = JMAPClient(
+        http_session,
+        server_url=str(fake_jmap_server.make_url("")),
+        token="test-token",
+    )
+    await client.connect()
+
+    coord1 = MagicMock()
+    coord1.entry = SimpleNamespace(
+        entry_id="a1", title="work@example.org", data={}, options={}
+    )
+    coord1.client = client
+
+    coord2 = MagicMock()
+    coord2.entry = SimpleNamespace(
+        entry_id="a2", title="home@example.org", data={}, options={}
+    )
+    coord2.client = client
+
+    hass = _make_service_hass({"a1": coord1, "a2": coord2})
+    res = await hass.services.call(
+        DOMAIN,
+        SERVICE_SEARCH,
+        {
+            "account": "work@example.org",
+            "mailbox_role": "inbox",
+            "unread_only": True,
+            ATTR_LIMIT: 2,
+        },
+    )
+    assert len(res["emails"]) == 2
+    assert res["total"] == 3
+    assert all(e["is_unread"] for e in res["emails"])
+    assert all("inbox" in e["mailbox_ids"] for e in res["emails"])
+
+    with pytest.raises(ServiceValidationError, match="Multiple JMAP accounts"):
+        await hass.services.call(
+            DOMAIN,
+            SERVICE_SEARCH,
+            {"account": "", "mailbox_role": "inbox", "unread_only": True},
+        )
+
+    hass_single = _make_service_hass({"a1": coord1})
+    single_res = await hass_single.services.call(
+        DOMAIN,
+        SERVICE_SEARCH,
+        {"account": "", "mailbox_role": "inbox", "unread_only": True, ATTR_LIMIT: 2},
+    )
+    assert single_res["total"] == 3
+
+
+def test_daily_inbox_summary_blueprint_uses_unread_filter_total_and_account():
+    bp_path = (
+        Path(__file__).resolve().parent.parent
+        / "blueprints"
+        / "automation"
+        / "jmap"
+        / "daily_inbox_summary.yaml"
+    )
+    loader = yaml.SafeLoader
+    loader.add_constructor("!input", lambda l, node: f"!input:{l.construct_scalar(node)}")
+    doc = yaml.load(bp_path.read_text(encoding="utf-8"), Loader=loader)
+
+    assert "stranger" in doc["blueprint"]["description"]
+    assert "account" in doc["blueprint"]["input"]
+    search_step = doc["action"][0]
+    assert search_step["service"] == "jmap.search"
+    data = search_step["data"]
+    assert "query" not in data or data.get("query") != "is:unread"
+    assert data.get("unread_only") is True
+    assert data.get("mailbox_role") == "inbox"
+    assert "account" in data
+    vars_step = doc["action"][1]["variables"]
+    assert "result.total" in vars_step["count"]

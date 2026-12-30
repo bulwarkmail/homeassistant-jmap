@@ -194,20 +194,56 @@ async def fake_jmap_server(aiohttp_server):
                     ]
                 )
             elif method == "Email/query":
-                method_responses.append(
-                    [
-                        "Email/query",
-                        {
-                            "accountId": "acct1",
-                            "queryState": "q0",
-                            "ids": list(state["emails"].keys()),
-                            "total": len(state["emails"]),
-                        },
-                        rid,
-                    ]
-                )
+                flt = args.get("filter") or {}
+                matched: list[str] = []
+                for eid, email in state["emails"].items():
+                    if "inMailbox" in flt and not (email.get("mailboxIds") or {}).get(
+                        flt["inMailbox"]
+                    ):
+                        continue
+                    if "notKeyword" in flt and (email.get("keywords") or {}).get(
+                        flt["notKeyword"]
+                    ):
+                        continue
+                    if "from" in flt:
+                        needle = flt["from"].lower()
+                        if not any(
+                            needle in (a.get("email") or "").lower()
+                            for a in (email.get("from") or [])
+                        ):
+                            continue
+                    if "text" in flt:
+                        needle = flt["text"].lower()
+                        haystack = (
+                            (email.get("subject") or "")
+                            + " "
+                            + (email.get("preview") or "")
+                        ).lower()
+                        if needle not in haystack:
+                            continue
+                    matched.append(eid)
+                limit = args.get("limit")
+                sliced = matched[:limit] if isinstance(limit, int) else matched
+                resp_body: dict[str, Any] = {
+                    "accountId": "acct1",
+                    "queryState": "q0",
+                    "ids": sliced,
+                }
+                if args.get("calculateTotal"):
+                    resp_body["total"] = len(matched)
+                method_responses.append(["Email/query", resp_body, rid])
             elif method == "Email/get":
-                ids = args.get("ids") or list(state["emails"].keys())
+                if "#ids" in args:
+                    ref = args["#ids"]
+                    prev = next(
+                        (r for r in method_responses if r[2] == ref["resultOf"]),
+                        None,
+                    )
+                    ids = list((prev[1] or {}).get("ids") or []) if prev else []
+                else:
+                    ids = args.get("ids")
+                    if ids is None:
+                        ids = list(state["emails"].keys())
                 method_responses.append(
                     [
                         "Email/get",

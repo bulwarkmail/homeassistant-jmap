@@ -140,6 +140,8 @@
         "query": {"name": "Full-text query", "description": "Text to search across the account."},
         "from_address": {"name": "From address", "description": "Filter by sender address."},
         "mailbox_id": {"name": "Mailbox ID (filter)", "description": "Restrict to a specific mailbox."},
+        "mailbox_role": {"name": "Mailbox role (filter)", "description": "Restrict to a mailbox by JMAP role, such as inbox."},
+        "unread_only": {"name": "Unread only", "description": "Only return unread emails."},
         "limit": {"name": "Limit", "description": "Maximum number of results."}
       }
     },

@@ -486,6 +486,29 @@ class JMAPClient:
         properties: list[str] | None = None,
     ) -> list[Email]:
         """Query emails and return hydrated Email objects."""
+        emails, _ = await self.query_emails_with_total(
+            mailbox_id=mailbox_id,
+            unread_only=unread_only,
+            text=text,
+            from_address=from_address,
+            limit=limit,
+            properties=properties,
+            calculate_total=False,
+        )
+        return emails
+
+    async def query_emails_with_total(
+        self,
+        *,
+        mailbox_id: str | None = None,
+        unread_only: bool = False,
+        text: str | None = None,
+        from_address: str | None = None,
+        limit: int = 20,
+        properties: list[str] | None = None,
+        calculate_total: bool = True,
+    ) -> tuple[list[Email], int]:
+        """Query emails and return (hydrated Email objects, total matching count)."""
         filter_: dict[str, Any] = {}
         if mailbox_id:
             filter_["inMailbox"] = mailbox_id
@@ -501,6 +524,8 @@ class JMAPClient:
             "sort": [{"property": "receivedAt", "isAscending": False}],
             "limit": limit,
         }
+        if calculate_total:
+            query_args["calculateTotal"] = True
         if filter_:
             query_args["filter"] = filter_
 
@@ -524,8 +549,12 @@ class JMAPClient:
                 ],
             ]
         )
+        query_response = next(r for r in responses if r[2] == qid)
         get_response = next(r for r in responses if r[2] == gid)
-        return [Email.from_dict(e) for e in get_response[1].get("list") or []]
+        emails = [Email.from_dict(e) for e in get_response[1].get("list") or []]
+        raw_total = (query_response[1] or {}).get("total")
+        total = int(raw_total) if isinstance(raw_total, int) else len(emails)
+        return emails, total
 
     async def get_emails(
         self, ids: list[str], properties: list[str] | None = None
